@@ -226,7 +226,7 @@ def build_outtree(args) -> None:
     maybe("display", f"{display}/msm", [f"DISPLAY_ROOT={ext}/{display}", f"KERNEL_SRC={ack}", "CONFIG_ARCH_KALAMA=y"])
     maybe("gpu", gpu, [
         f"KGSL_PATH={ext}/{gpu}", f"KERNEL_SRC={ack}", "CONFIG_ARCH_KALAMA=y",
-        "CONFIG_QCOM_KGSL=m", "CONFIG_ARM_SMMU=y", "CONFIG_CORESIGHT=", "CONFIG_QCOM_KGSL_MEIZU_THERMAL_LOG=n",
+        "CONFIG_QCOM_KGSL=m", "CONFIG_ARM_SMMU=y", "CONFIG_CORESIGHT=",
     ])
     maybe("audio", audio, [
         f"AUDIO_ROOT={ext}/{audio}", kcflags_str + f" -I{ext}/{audio}/include",
