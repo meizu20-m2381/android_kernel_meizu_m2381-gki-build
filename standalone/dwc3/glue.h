@@ -24,6 +24,7 @@ struct dwc3_probe_data {
 
 /* Parent driver data for the Kalama nested DWC3 core. */
 struct dwc3_kalama_glue {
+	void __iomem *qscratch_base;
 	enum usb_dr_mode child_mode;
 	bool usb2_only;
 };

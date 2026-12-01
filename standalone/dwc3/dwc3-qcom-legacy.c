@@ -79,7 +79,6 @@ struct dwc3_qcom {
 	/* The child reads this prefix while it probes, including after probe defer. */
 	struct dwc3_kalama_glue glue;
 	struct device		*dev;
-	void __iomem		*qscratch_base;
 	struct platform_device	*dwc3;
 	struct clk		**clks;
 	int			num_clocks;
@@ -144,14 +143,14 @@ static inline void dwc3_qcom_clrbits(void __iomem *base, u32 offset, u32 val)
 static void dwc3_qcom_vbus_override_enable(struct dwc3_qcom *qcom, bool enable)
 {
 	if (enable) {
-		dwc3_qcom_setbits(qcom->qscratch_base, QSCRATCH_SS_PHY_CTRL,
+		dwc3_qcom_setbits(qcom->glue.qscratch_base, QSCRATCH_SS_PHY_CTRL,
 				  LANE0_PWR_PRESENT);
-		dwc3_qcom_setbits(qcom->qscratch_base, QSCRATCH_HS_PHY_CTRL,
+		dwc3_qcom_setbits(qcom->glue.qscratch_base, QSCRATCH_HS_PHY_CTRL,
 				  UTMI_OTG_VBUS_VALID | SW_SESSVLD_SEL);
 	} else {
-		dwc3_qcom_clrbits(qcom->qscratch_base, QSCRATCH_SS_PHY_CTRL,
+		dwc3_qcom_clrbits(qcom->glue.qscratch_base, QSCRATCH_SS_PHY_CTRL,
 				  LANE0_PWR_PRESENT);
-		dwc3_qcom_clrbits(qcom->qscratch_base, QSCRATCH_HS_PHY_CTRL,
+		dwc3_qcom_clrbits(qcom->glue.qscratch_base, QSCRATCH_HS_PHY_CTRL,
 				  UTMI_OTG_VBUS_VALID | SW_SESSVLD_SEL);
 	}
 }
@@ -476,7 +475,7 @@ static int dwc3_qcom_suspend(struct dwc3_qcom *qcom, bool wakeup)
 
 	if (dwc3_qcom_is_host(qcom)) {
 		for (i = 0; i < qcom->num_ports; i++) {
-			val = readl(qcom->qscratch_base + pwr_evnt_irq_stat_reg[i]);
+			val = readl(qcom->glue.qscratch_base + pwr_evnt_irq_stat_reg[i]);
 			if (!(val & PWR_EVNT_LPM_IN_L2_MASK))
 				dev_err(qcom->dev, "port-%d HS-PHY not in L2\n", i + 1);
 		}
@@ -546,7 +545,7 @@ static int dwc3_qcom_resume(struct dwc3_qcom *qcom, bool wakeup)
 
 	/* Clear existing events from PHY related to L2 in/out */
 	for (i = 0; i < qcom->num_ports; i++) {
-		dwc3_qcom_setbits(qcom->qscratch_base,
+		dwc3_qcom_setbits(qcom->glue.qscratch_base,
 				  pwr_evnt_irq_stat_reg[i],
 				  PWR_EVNT_LPM_IN_L2_MASK | PWR_EVNT_LPM_OUT_L2_MASK);
 	}
@@ -580,21 +579,21 @@ static irqreturn_t qcom_dwc3_resume_irq(int irq, void *data)
 static void dwc3_qcom_select_pipe_clk(struct dwc3_qcom *qcom, bool use_utmi)
 {
 	/* Configure dwc3 to use UTMI clock as PIPE clock not present */
-	dwc3_qcom_setbits(qcom->qscratch_base, QSCRATCH_GENERAL_CFG,
+	dwc3_qcom_setbits(qcom->glue.qscratch_base, QSCRATCH_GENERAL_CFG,
 			  PIPE_UTMI_CLK_DIS);
 
 	usleep_range(100, 1000);
 
 	if (use_utmi)
-		dwc3_qcom_setbits(qcom->qscratch_base, QSCRATCH_GENERAL_CFG,
+		dwc3_qcom_setbits(qcom->glue.qscratch_base, QSCRATCH_GENERAL_CFG,
 				   PIPE_UTMI_CLK_SEL | PIPE3_PHYSTATUS_SW);
 	else
-		dwc3_qcom_clrbits(qcom->qscratch_base, QSCRATCH_GENERAL_CFG,
+		dwc3_qcom_clrbits(qcom->glue.qscratch_base, QSCRATCH_GENERAL_CFG,
 				   PIPE_UTMI_CLK_SEL | PIPE3_PHYSTATUS_SW);
 
 	usleep_range(100, 1000);
 
-	dwc3_qcom_clrbits(qcom->qscratch_base, QSCRATCH_GENERAL_CFG,
+	dwc3_qcom_clrbits(qcom->glue.qscratch_base, QSCRATCH_GENERAL_CFG,
 			  PIPE_UTMI_CLK_DIS);
 }
 
@@ -785,11 +784,6 @@ static int dwc3_qcom_of_register_core(struct platform_device *pdev)
 	struct device		*dev = &pdev->dev;
 	int			ret;
 
-	struct of_dev_auxdata auxdata[] = {
-		{ .compatible = "meizu,m2381-dwc3", .platform_data = &qcom->qscratch_base },
-		{}
-	};
-
 	struct device_node *dwc3_np __free(device_node) = of_get_compatible_child(np,
 										  "meizu,m2381-dwc3");
 	if (!dwc3_np) {
@@ -797,7 +791,7 @@ static int dwc3_qcom_of_register_core(struct platform_device *pdev)
 		return -ENODEV;
 	}
 
-	ret = of_platform_populate(np, NULL, qcom->kalama ? auxdata : NULL, dev);
+	ret = of_platform_populate(np, NULL, NULL, dev);
 	if (ret) {
 		dev_err(dev, "failed to register dwc3 core - %d\n", ret);
 		return ret;
@@ -1210,7 +1204,7 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
 		scratch.end = scratch.start + SDM845_QSCRATCH_SIZE - 1;
 		scratch.flags = IORESOURCE_MEM;
 		scratch.name = "qscratch";
-		qcom->qscratch_base = devm_ioremap_resource(dev, &scratch);
+		qcom->glue.qscratch_base = devm_ioremap_resource(dev, &scratch);
 		/* TCSRCC owns the aperture; USB only reads its firmware access gate. */
 		access = platform_get_resource_byname(pdev, IORESOURCE_MEM, "tcsr_dyn_en_dis");
 		if (!access || resource_size(access) < sizeof(u32)) {
@@ -1223,10 +1217,10 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
 			goto clk_disable;
 		}
 	} else {
-		qcom->qscratch_base = devm_platform_ioremap_resource(pdev, 0);
+		qcom->glue.qscratch_base = devm_platform_ioremap_resource(pdev, 0);
 	}
-	if (IS_ERR(qcom->qscratch_base)) {
-		ret = PTR_ERR(qcom->qscratch_base);
+	if (IS_ERR(qcom->glue.qscratch_base)) {
+		ret = PTR_ERR(qcom->glue.qscratch_base);
 		goto clk_disable;
 	}
 

@@ -9,6 +9,7 @@
 #include "core.h"
 #include "gadget.h"
 #include "gadget-gsi.h"
+#include "glue.h"
 #include "io.h"
 
 enum gsi_register {
@@ -48,7 +49,7 @@ static void gsi_free_events(void *data)
 int dwc3_gsi_alloc_events(struct dwc3 *dwc, unsigned int length)
 {
 	struct device_node *np = dwc->dev->parent->of_node;
-	void __iomem **scratch = dev_get_platdata(dwc->dev);
+	const struct dwc3_kalama_glue *glue;
 	struct dwc3_gsi *gsi;
 	u32 count;
 	int ret, i;
@@ -56,8 +57,9 @@ int dwc3_gsi_alloc_events(struct dwc3 *dwc, unsigned int length)
 	if (!of_device_is_compatible(np, "meizu,m2381-dwc-usb3-msm") ||
 	    !of_property_present(np, "qcom,num-gsi-evt-buffs"))
 		return 0;
+	glue = dev_get_drvdata(dwc->dev->parent);
 	ret = of_property_read_u32(np, "qcom,num-gsi-evt-buffs", &count);
-	if (ret || !count || count > 31 || !scratch)
+	if (ret || !count || count > 31 || !glue || !glue->qscratch_base)
 		return -EINVAL;
 
 	gsi = devm_kzalloc(dwc->dev, struct_size(gsi, events, count), GFP_KERNEL);
@@ -76,7 +78,7 @@ int dwc3_gsi_alloc_events(struct dwc3 *dwc, unsigned int length)
 	gsi->dev = dwc->sysdev;
 	gsi->count = count;
 	gsi->length = length;
-	gsi->scratch = *scratch;
+	gsi->scratch = glue->qscratch_base;
 	ret = devm_add_action_or_reset(dwc->dev, gsi_free_events, gsi);
 	if (ret)
 		return ret;
