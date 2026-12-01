@@ -1905,6 +1905,12 @@ static int qcom_geni_serial_runtime_suspend(struct device *dev)
 			return -EBUSY;
 		}
 		qcom_geni_serial_stop_rx_dma(uport);
+		/*
+		 * The active-high IRQ handler skips acknowledgement once
+		 * clocks_on is false. Disable the IRQ before releasing RFR
+		 * and before the port unlock re-enables local interrupts.
+		 */
+		disable_irq_nosync(uport->irq);
 		/* Explicitly release RFR (READY) so the BT peer can send IBS_WAKE_IND. */
 		writel(UART_MANUAL_RFR_EN | UART_RFR_READY,
 		       uport->membase + SE_UART_MANUAL_RFR);
@@ -1913,7 +1919,7 @@ static int qcom_geni_serial_runtime_suspend(struct device *dev)
 		port->wait_wake_byte = !!port->wake_byte;
 		WRITE_ONCE(port->clocks_on, false);
 		uart_port_unlock_irq(uport);
-		disable_irq(uport->irq);
+		synchronize_irq(uport->irq);
 	} else {
 		WRITE_ONCE(port->clocks_on, false);
 	}
