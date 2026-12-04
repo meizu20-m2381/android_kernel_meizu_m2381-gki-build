@@ -24,6 +24,15 @@ on:
         description: "BakaSU ref for userspace tools and GKI LKM (empty uses the ACK snapshot)"
         required: false
         default: ""
+      target:
+        description: "Which package(s) to build"
+        required: false
+        type: choice
+        options:
+          - both
+          - lts
+          - gki
+        default: both
   schedule:
     - cron: "0 20 * * *" # Daily 04:00 CST (UTC+8)
 
@@ -35,6 +44,12 @@ env:
   GKI_RUST_ARCHIVE: 1.91.1.p3
   GKI_BINDGEN_VERSION: "0.72.1"
   BUILD_ROOT: /mnt/m2381
+  KBUILD_BUILD_TIMESTAMP: "Thu Jan 01 00:00:00 UTC 1970"
+  KBUILD_BUILD_USER: "build-user"
+  KBUILD_BUILD_HOST: "build-host"
+  CCACHE_COMPRESS: "true"
+  CCACHE_COMPRESSLEVEL: "1"
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
 
 jobs:
 
@@ -45,6 +60,7 @@ jobs:
       cache_key: ${{ steps.shas.outputs.cache_key }}
       kernel_ref: ${{ steps.shas.outputs.kernel_ref }}
       modules_ref: ${{ steps.shas.outputs.modules_ref }}
+      ccache_week: ${{ steps.shas.outputs.ccache_week }}
     steps:
       - name: Resolve current HEAD SHAs
         id: shas
@@ -87,6 +103,8 @@ jobs:
             echo "cache_key=$KEY"
             echo "kernel_ref=$K_SHA"
             echo "modules_ref=$M_SHA"
+            # GitHub cache entries are immutable. Rotate unchanged inputs weekly.
+            echo "ccache_week=$(date -u +%G-W%V)"
           } >> "$GITHUB_OUTPUT"
           echo "Resolved key: $KEY"
 
@@ -133,8 +151,8 @@ jobs:
           sparse-checkout: /BakaSU/upstream.mk
           sparse-checkout-cone-mode: false
 
-      - name: Resolve BakaSU commit and checkout
-        id: bakasu
+      - name: Resolve BakaSU ref
+        id: bakasu-ref
         env:
           BAKASU_INPUT: ${{ inputs.bakasu_ref }}
         run: |
@@ -146,18 +164,37 @@ jobs:
               exit 1
             fi
           fi
-          git clone --no-checkout https://github.com/Baka-SU/BakaSU.git BakaSU
-          git -C BakaSU fetch --tags origin "$REF"
-          git -C BakaSU checkout --detach FETCH_HEAD
+          echo "ref=$REF" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout BakaSU
+        uses: actions/checkout@v4
+        with:
+          repository: Baka-SU/BakaSU
+          ref: ${{ steps.bakasu-ref.outputs.ref }}
+          path: BakaSU
+          fetch-depth: 1
+
+      - name: Record BakaSU & fastmod SHAs
+        id: bakasu
+        run: |
           echo "ref=$(git -C BakaSU rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "fastmod_tree=$(git -C gki-build rev-parse HEAD:fastmod)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache shared userspace tools
+        id: tools-cache
+        uses: actions/cache@v4
+        with:
+          path: tools-bin
+          key: tools-bin-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.NDK_VER }}-${{ steps.bakasu.outputs.fastmod_tree }}-${{ steps.bakasu.outputs.ref }}
 
       - name: Cache & install Android NDK (${{ env.NDK_VER }})
+        if: steps.tools-cache.outputs.cache-hit != 'true'
         id: ndk
         uses: actions/cache@v4
         with:
           path: toolchain/${{ env.NDK_VER }}
           key: ndk-${{ env.NDK_VER }}-v1
-      - if: steps.ndk.outputs.cache-hit != 'true'
+      - if: steps.tools-cache.outputs.cache-hit != 'true' && steps.ndk.outputs.cache-hit != 'true'
         run: |
           mkdir -p toolchain
           curl -fsSL "https://dl.google.com/android/repository/${{ env.NDK_VER }}-linux.zip" -o ndk.zip
@@ -165,6 +202,7 @@ jobs:
           rm -f ndk.zip
 
       - name: Build fastmod, ksud and ksuinit
+        if: steps.tools-cache.outputs.cache-hit != 'true'
         run: |
           rustup toolchain install nightly --profile minimal --target aarch64-linux-android
           export ANDROID_NDK_HOME="$PWD/toolchain/${{ env.NDK_VER }}"
@@ -207,6 +245,10 @@ jobs:
 
   build-lts:
     needs: [check-changes, tools]
+    concurrency:
+      group: ak3-lts-${{ github.ref }}
+      cancel-in-progress: false
+    if: github.event_name != 'workflow_dispatch' || (inputs.target || 'both') == 'both' || (inputs.target || 'both') == 'lts'
     runs-on: ubuntu-24.04
     env:
       RUSTUP_TOOLCHAIN: "1.100.0"
@@ -279,6 +321,13 @@ jobs:
           path: toolchain/${{ env.CLANG_TAG }}
           key: ${{ steps.clang.outputs.cache-primary-key }}
 
+      - name: Restore LTS host bindgen
+        id: lts-bindgen
+        uses: actions/cache@v4
+        with:
+          path: toolchain/lts-host
+          key: lts-bindgen-0.73.2-${{ runner.os }}-${{ runner.arch }}-v1
+
       - name: Install the kernel Rust toolchain and bindings generator
         run: |
           echo "LIBCLANG_PATH=$PWD/toolchain/${{ env.CLANG_TAG }}/lib" >> "$GITHUB_ENV"
@@ -286,9 +335,20 @@ jobs:
           # rebuilds an in-tree Rust-backed module group.
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal \
             --component rust-src --component rustfmt
-          cargo install --locked --version 0.73.2 bindgen-cli
+          if [ ! -x "$PWD/toolchain/lts-host/bin/bindgen" ]; then
+            cargo install --locked --version 0.73.2 --root "$PWD/toolchain/lts-host" bindgen-cli
+          fi
+          echo "$PWD/toolchain/lts-host/bin" >> "$GITHUB_PATH"
+
+      - name: Cache pahole v1.30
+        id: pahole-cache
+        uses: actions/cache@v4
+        with:
+          path: toolchain/pahole
+          key: pahole-v1.30-${{ runner.os }}-${{ runner.arch }}-v1
 
       - name: Build pahole for LTS BTF generation
+        if: steps.pahole-cache.outputs.cache-hit != 'true'
         run: |
           # Ubuntu 24.04's pahole 1.25 has a 4096 per-CPU variable limit.
           git clone --branch v1.30 --depth=1 --recurse-submodules --shallow-submodules \
@@ -297,8 +357,33 @@ jobs:
             -DBUILD_SHARED_LIBS=OFF -DCMAKE_INSTALL_PREFIX="$PWD/toolchain/pahole"
           cmake --build pahole-build --parallel "$(nproc)"
           cmake --install pahole-build
+
+      - name: Add pahole to PATH
+        run: |
           "$PWD/toolchain/pahole/bin/pahole" --version
           echo "$PWD/toolchain/pahole/bin" >> "$GITHUB_PATH"
+
+      - name: Restore LTS ccache
+        id: lts-ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ccache-lts-v3-${{ runner.os }}-${{ runner.arch }}-${{ env.CLANG_TAG }}-${{ needs.check-changes.outputs.kernel_ref }}-${{ needs.check-changes.outputs.modules_ref }}-${{ github.sha }}-${{ needs.check-changes.outputs.ccache_week }}
+          restore-keys: |
+            ccache-lts-v3-${{ runner.os }}-${{ runner.arch }}-${{ env.CLANG_TAG }}-${{ needs.check-changes.outputs.kernel_ref }}-${{ needs.check-changes.outputs.modules_ref }}-
+            ccache-lts-v3-${{ runner.os }}-${{ runner.arch }}-${{ env.CLANG_TAG }}-
+
+      - name: Setup LTS ccache wrapper
+        run: |
+          mkdir -p "$PWD/toolchain/ccache-bin"
+          ln -sf "$(command -v ccache)" "$PWD/toolchain/ccache-bin/clang"
+          ln -sf "$(command -v ccache)" "$PWD/toolchain/ccache-bin/clang++"
+          {
+            echo "CCACHE_BIN=$PWD/toolchain/ccache-bin"
+            echo "CCACHE_BASEDIR=$BUILD_ROOT"
+            echo "CCACHE_MAXSIZE=2.5G"
+          } >> "$GITHUB_ENV"
+          ccache -z
 
       - name: Mount a short workspace path for Kbuild
         run: |
@@ -312,7 +397,7 @@ jobs:
           sed -i 's|#define TRACE_INCLUDE_PATH /root/meizu20/.*|#define TRACE_INCLUDE_PATH ../../kernel/sched/walt|' \
             ack-6.18-lts/kernel/sched/walt/trace.h \
             ack-6.18-lts/kernel/sched/walt/perf_trace_counters.h
-          export PATH="$PWD/toolchain/${{ env.CLANG_TAG }}/bin:$HOME/.cargo/bin:$PATH"
+          export PATH="$CCACHE_BIN:$PWD/toolchain/${{ env.CLANG_TAG }}/bin:$HOME/.cargo/bin:$PATH"
           export ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu-
           make -C ack-6.18-lts O="$PWD/out-kernel" rustavailable
           make -C ack-6.18-lts O="$PWD/out-kernel" gki_defconfig m2381_lts.config
@@ -333,14 +418,16 @@ jobs:
       - name: Build out-of-tree & standalone bridge modules
         working-directory: ${{ env.BUILD_ROOT }}
         run: |
+          export PATH="$CCACHE_BIN:$PWD/toolchain/${{ env.CLANG_TAG }}/bin:$HOME/.cargo/bin:$PATH"
           python3 gki-build/build.py build-modules \
             --kernel-src ack-6.18-lts \
             --kernel-out out-kernel \
             --modules-src m2381-modules \
             --extra-symvers "" \
             --stage stage-outtree \
-            --clang-bin "$PWD/toolchain/${{ env.CLANG_TAG }}/bin" \
+            --clang-bin "" \
             --jobs "$(nproc)"
+          ccache -s
 
       - name: Record LTS build disk usage
         run: df -h "$GITHUB_WORKSPACE"
@@ -393,8 +480,19 @@ jobs:
           path: ${{ steps.pack.outputs.zip }}
           retention-days: 30
 
+      - name: Save LTS ccache
+        if: steps.lts-ccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ${{ steps.lts-ccache.outputs.cache-primary-key }}
+
   build-gki:
     needs: [check-changes, tools]
+    concurrency:
+      group: ak3-gki-${{ github.ref }}
+      cancel-in-progress: false
+    if: github.event_name != 'workflow_dispatch' || (inputs.target || 'both') == 'both' || (inputs.target || 'both') == 'gki'
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout gki-build
@@ -559,10 +657,40 @@ jobs:
             toolchain/gki-host
           key: ${{ steps.gki-cache.outputs.cache-primary-key }}
 
+      - name: Restore GKI ccache
+        id: gki-ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ccache-gki-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.gki-toolchain.outputs.clang_ref }}-gki${{ env.GKI_BUILD_ID }}-${{ needs.check-changes.outputs.kernel_ref }}-${{ needs.check-changes.outputs.modules_ref }}-${{ needs.tools.outputs.bakasu_ref }}-${{ github.sha }}-${{ needs.check-changes.outputs.ccache_week }}
+          restore-keys: |
+            ccache-gki-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.gki-toolchain.outputs.clang_ref }}-gki${{ env.GKI_BUILD_ID }}-${{ needs.check-changes.outputs.kernel_ref }}-${{ needs.check-changes.outputs.modules_ref }}-${{ needs.tools.outputs.bakasu_ref }}-
+            ccache-gki-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.gki-toolchain.outputs.clang_ref }}-
+
+      - name: Setup GKI ccache wrapper
+        run: |
+          mkdir -p "$PWD/toolchain/ccache-bin"
+          ln -sf "$(command -v ccache)" "$PWD/toolchain/ccache-bin/clang"
+          ln -sf "$(command -v ccache)" "$PWD/toolchain/ccache-bin/clang++"
+          {
+            echo "CCACHE_BIN=$PWD/toolchain/ccache-bin"
+            echo "CCACHE_BASEDIR=$BUILD_ROOT"
+            echo "CCACHE_MAXSIZE=1.5G"
+          } >> "$GITHUB_ENV"
+          ccache -z
+
+      - name: Checkout BakaSU for GKI
+        uses: actions/checkout@v4
+        with:
+          repository: Baka-SU/BakaSU
+          ref: ${{ needs.tools.outputs.bakasu_ref }}
+          path: BakaSU
+          fetch-depth: 1
+
       - name: Build BakaSU LKM (kernelsu.ko) for GKI
         working-directory: ${{ env.BUILD_ROOT }}
         run: |
-          export PATH="$GKI_CLANG_BIN:$GKI_RUST_BIN:$PATH"
+          export PATH="$CCACHE_BIN:$GKI_CLANG_BIN:$GKI_RUST_BIN:$PATH"
           export LIBCLANG_PATH="$GKI_CLANG_BIN/../lib"
           export LD_LIBRARY_PATH="$GKI_RUST_BIN/../lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           export ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu-
@@ -575,10 +703,6 @@ jobs:
           cp prebuilt-gki/vmlinux.symvers out-google-bakasu/Module.symvers
           python3 gki-build/scripts/check-gki-module-abi.py --protected-module-list \
             google-ack/bazel/modules_private.bzl > out-google-bakasu/protected_module_names_list
-          REF="${{ needs.tools.outputs.bakasu_ref }}"
-          git clone --no-checkout https://github.com/Baka-SU/BakaSU.git BakaSU
-          git -C BakaSU fetch --tags origin "$REF"
-          git -C BakaSU checkout FETCH_HEAD
           # Android 17 6.18 GKI exports VFS symbols under the ANDROID_GKI_*
           # namespace. BakaSU 44011d7b only imports the non-ANDROID namespace,
           # so backport the upstream one-liner (BakaSU 61cda860) instead of
@@ -623,7 +747,7 @@ jobs:
       - name: Build device modules against Google GKI headers
         working-directory: ${{ env.BUILD_ROOT }}
         run: |
-          export PATH="$GKI_CLANG_BIN:$GKI_RUST_BIN:$PATH"
+          export PATH="$CCACHE_BIN:$GKI_CLANG_BIN:$GKI_RUST_BIN:$PATH"
           export LIBCLANG_PATH="$GKI_CLANG_BIN/../lib"
           export LD_LIBRARY_PATH="$GKI_RUST_BIN/../lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           bash gki-build/scripts/build-gki-device-drivers.sh \
@@ -632,7 +756,7 @@ jobs:
       - name: Build out-of-tree & standalone modules for GKI
         working-directory: ${{ env.BUILD_ROOT }}
         run: |
-          export PATH="$GKI_CLANG_BIN:$GKI_RUST_BIN:$PATH"
+          export PATH="$CCACHE_BIN:$GKI_CLANG_BIN:$GKI_RUST_BIN:$PATH"
           export LIBCLANG_PATH="$GKI_CLANG_BIN/../lib"
           export LD_LIBRARY_PATH="$GKI_RUST_BIN/../lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           git -C m2381-modules apply "$PWD/gki-build/configs/google-gki-r17-compat.patch"
@@ -645,8 +769,9 @@ jobs:
             --modules-src m2381-modules \
             --extra-symvers "" \
             --stage stage-outtree \
-            --clang-bin "$GKI_CLANG_BIN" \
+            --clang-bin "" \
             --jobs "$(nproc)"
+          ccache -s
 
       - name: Record GKI build disk usage
         run: df -h "$GITHUB_WORKSPACE"
@@ -712,9 +837,16 @@ jobs:
           path: ${{ steps.pack.outputs.zip }}
           retention-days: 30
 
+      - name: Save GKI ccache
+        if: steps.gki-ccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ${{ steps.gki-ccache.outputs.cache-primary-key }}
+
   save-cache:
     needs: [check-changes, build-lts, build-gki]
-    if: github.event_name == 'schedule' && needs.check-changes.outputs.should_build == 'true'
+    if: always() && github.event_name == 'schedule' && needs.check-changes.outputs.should_build == 'true' && needs.build-lts.result == 'success' && needs.build-gki.result == 'success'
     runs-on: ubuntu-24.04
     steps:
       - run: echo "${{ needs.check-changes.outputs.cache_key }}" > .built-marker
