@@ -130,7 +130,7 @@ rm -f "$WORK_DIR/module-paths"
 echo "    indexed .ko count: ${#MODULE_PATH[@]}"
 
 # Built-in (=y in m2381_lts.config) modules only skipped in lts mode
-SKIP_LTS_BUILTIN="cmd-db.ko qcom_rpmh.ko bwmon.ko cpu_voltage_cooling.ko dcvs_fp.ko memlat.ko msm_lmh_dcvs.ko msm_performance.ko qcom-cpufreq-hw.ko qcom-dcvs.ko qcom-pmu-lib.ko qcom_llcc_pmu.ko qcom_lpm.ko qti_cpufreq_cdev.ko sched-walt.ko thermal_pause.ko zram.ko zsmalloc.ko"
+SKIP_LTS_BUILTIN="cmd-db.ko qcom_rpmh.ko bwmon.ko dcvs_fp.ko memlat.ko msm_lmh_dcvs.ko msm_performance.ko qcom-cpufreq-hw.ko qcom-dcvs.ko qcom-pmu-lib.ko qcom_llcc_pmu.ko qcom_lpm.ko sched-walt.ko thermal_pause.ko zram.ko zsmalloc.ko"
 # Superseded module names in old manifests
 SKIP_SUPERSEDED="qcom-rpmh-regulator.ko qcom-spmi-adc5.ko qcom_eud.ko qcom_glink_rpm.ko"
 
@@ -191,11 +191,7 @@ PAYLOAD_ID=$(sha256sum < "$PL_DIR/SHA256SUMS")
 PAYLOAD_ID=${PAYLOAD_ID%% *}
 
 echo "==> [3/5] Building boot.img (header v4, cmdline embedded)"
-if [ "$MODE" = "gki" ]; then
-  BOOT_CMDLINE="loglevel=7 audit_backlog_limit=1024 log_buf_len=2M firmware_class.path=/vendor/firmware,/vendor/firmware_mnt/image sysctl.kernel.firmware_config.force_sysfs_fallback=1 deferred_probe_timeout=24"
-else
-  BOOT_CMDLINE="loglevel=7 audit_backlog_limit=2000 log_buf_len=2M firmware_class.path=/vendor/firmware,/vendor/firmware_mnt/image sysctl.kernel.firmware_config.force_sysfs_fallback=1 deferred_probe_timeout=24 mitigations=off qcom_scm.download_mode=mini"
-fi
+BOOT_CMDLINE="loglevel=7 audit_backlog_limit=2000 log_buf_len=2M firmware_class.path=/vendor/firmware,/vendor/firmware_mnt/image sysctl.kernel.firmware_config.force_sysfs_fallback=1 deferred_probe_timeout=24 mitigations=off qcom_scm.download_mode=mini"
 BOOT_CMDLINE="$BOOT_CMDLINE androidboot.m2381_kernel=$MODE androidboot.m2381_payload=$PAYLOAD_ID"
 AK_DIR="$WORK_DIR/ak3"
 mkdir -p "$AK_DIR/images" "$AK_DIR/payload"

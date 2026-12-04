@@ -15,8 +15,6 @@ drivers="$out/device-driver-sources"
 walt="$src/kernel/sched/walt"
 mkdir -p "$drivers"/{soc,dcvs,idle,performance,thermal,include} "$walt"
 cp -a "$donor/kernel/sched/walt/." "$walt/"
-sed -i 's/^static bool walt_enable = true;/static bool walt_enable;/' "$walt/walt.c"
-grep -Fxq 'static bool walt_enable;' "$walt/walt.c"
 sed -i 's|#define TRACE_INCLUDE_PATH /root/meizu20/.*|#define TRACE_INCLUDE_PATH ../../kernel/sched/walt|' \
     "$walt/trace.h" "$walt/perf_trace_counters.h"
 
@@ -27,10 +25,6 @@ sed -i '\|^#include <trace/hooks/pm_domain\.h>$|d' "$drivers/idle/qcom-cluster-l
 cp "$donor"/drivers/{perf/qcom_llcc_pmu.c,cpufreq/qcom-cpufreq-hw.c} "$drivers/performance/"
 cp "$donor"/drivers/thermal/qcom/{msm_lmh_dcvs,thermal_pause}.c "$drivers/thermal/"
 
-bridge=https://raw.githubusercontent.com/baizhi958216/android_kernel_meizu_m2391/d3fdffbf59f5b1116307123362abed59e083ec74/drivers/thermal/qcom
-for module in cpu_voltage_cooling qti_cpufreq_cdev; do
-    curl -fsSL --retry 3 "$bridge/$module.c" -o "$drivers/thermal/$module.c"
-done
 
 printf '%s\n' 'obj-m += soc/ dcvs/ idle/ performance/ thermal/' >"$drivers/Kbuild"
 printf '%s\n' 'obj-m += cmd-db.o qcom_rpmh.o msm_performance.o' \
@@ -39,7 +33,7 @@ sed -E 's/obj-\$\(CONFIG_[A-Z0-9_]*\)/obj-m/g' "$donor/drivers/soc/qcom/dcvs/Mak
 printf '%s\n' 'obj-m += qcom_lpm.o' \
     'qcom_lpm-y := qcom-lpm.o qcom-cluster-lpm.o qcom-lpm-sysfs.o' 'ccflags-y += -I$(src)' >"$drivers/idle/Kbuild"
 printf '%s\n' 'obj-m += qcom-cpufreq-hw.o qcom_llcc_pmu.o' >"$drivers/performance/Kbuild"
-printf '%s\n' 'obj-m += cpu_voltage_cooling.o qti_cpufreq_cdev.o msm_lmh_dcvs.o thermal_pause.o' >"$drivers/thermal/Kbuild"
+printf '%s\n' 'obj-m += msm_lmh_dcvs.o thermal_pause.o' >"$drivers/thermal/Kbuild"
 
 # Stage private device interfaces and the RPMh headers shared by the rebuilt
 # RPMh and DCVS modules. The compiler uses Google's core kernel headers.

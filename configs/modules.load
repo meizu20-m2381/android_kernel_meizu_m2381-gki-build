@@ -157,7 +157,6 @@ coresight-stm.ko
 coresight-tmc.ko
 coresight-tpda.ko
 coresight-tpdm.ko
-cpu_voltage_cooling.ko
 cpufreq_stats_vendor.ko
 cpufreq_stats_scmi.ko
 memlat.ko
@@ -195,7 +194,6 @@ qcom_glink_rpm.ko
 qcom_lpm.ko
 qrtr-mhi.ko
 qti-ocp-notifier.ko
-qti_cpufreq_cdev.ko
 qti_devfreq_cdev.ko
 qti_qmi_cdev.ko
 qti_qmi_sensor_v2.ko
