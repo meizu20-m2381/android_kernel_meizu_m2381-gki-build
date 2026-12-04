@@ -1,6 +1,6 @@
 #!/system/bin/sh
 set -u
-payload=/data/adb/m2381_gki61832
+payload=$(cd "$(dirname "$0")" && pwd) || exit 1
 mode=${1:-load}
 kver=$(uname -r)
 
@@ -24,13 +24,6 @@ if [ "$mode" = --check ]; then
     sha256sum -c SHA256SUMS > /dev/null || exit 1
     printf "Verified %s module files\n" "$(wc -l < modules.load)"
     exit 0
-fi
-
-# If per-kernel signed GKI system_dlkm overrides exist, overlay them into active payload
-if [ -d "$payload/sysdlkm/$kver" ]; then
-    for ko in "$payload/sysdlkm/$kver"/*.ko; do
-        [ -f "$ko" ] && cp -f "$ko" "$payload/$(basename "$ko")"
-    done
 fi
 
 [ -w /sys/module/pcie_aspm/parameters/policy ] && echo powersupersave > /sys/module/pcie_aspm/parameters/policy 2>/dev/null || true
@@ -75,6 +68,9 @@ if [ -r /sys/class/tty/ttyMZH0/dev ] && [ ! -e /dev/ttyHS0 ]; then
     chown bluetooth:net_bt /dev/ttyHS0 2>/dev/null || true
     chmod 0660 /dev/ttyHS0 2>/dev/null || true
     chcon u:object_r:hci_attach_dev:s0 /dev/ttyHS0 2>/dev/null || true
+fi
+if [ "$status" -eq 0 ]; then
+    cat /proc/sys/kernel/random/boot_id > .loaded-boot-id || status=1
 fi
 printf "Finished status=%s\n" "$status"
 exit "$status"

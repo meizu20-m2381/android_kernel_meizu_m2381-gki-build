@@ -1,0 +1,652 @@
+name: Build Meizu 20 (M2381) AK3 Packages (LTS + Google GKI)
+
+# One run builds both lines on separate runners:
+#   tools  -> build-lts  -> artifact meizu20-ak3-lts-<release>
+#          -> build-gki  -> artifact meizu20-ak3-gki-<release>
+# Both chains use the SHAs resolved once by check-changes.
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_ref:
+        description: "ACK 6.18-lts branch/tag/commit"
+        required: false
+        default: "m2381/ack-6.18-lts"
+      modules_ref:
+        description: "Out-of-tree modules branch/tag/commit"
+        required: false
+        default: "oss/gki-6.18"
+      gki_build_id:
+        description: "Google CI GKI build ID for Image and signed system_dlkm"
+        required: false
+        default: "17035987"
+      bakasu_ref:
+        description: "BakaSU ref for ksud/LKM (leave empty to read BakaSU/upstream.mk)"
+        required: false
+        default: ""
+  schedule:
+    - cron: "0 20 * * *" # Daily 04:00 CST (UTC+8)
+
+env:
+  CLANG_TAG: clang-r614150
+  NDK_VER: android-ndk-r29
+  MKBOOTIMG_REF: d2bb0af5ba6d3198a3e99529c97eda1be0b5a093
+  GKI_BUILD_ID: ${{ inputs.gki_build_id || '17035987' }}
+  BUILD_ROOT: /mnt/m2381
+
+jobs:
+
+  check-changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      should_build: ${{ steps.decide.outputs.should_build }}
+      cache_key: ${{ steps.shas.outputs.cache_key }}
+      kernel_ref: ${{ steps.shas.outputs.kernel_ref }}
+      modules_ref: ${{ steps.shas.outputs.modules_ref }}
+    steps:
+      - name: Resolve current HEAD SHAs
+        id: shas
+        env:
+          K_REF: ${{ inputs.kernel_ref || 'm2381/ack-6.18-lts' }}
+          M_REF: ${{ inputs.modules_ref || 'oss/gki-6.18' }}
+        run: |
+          S_SHA="${{ github.sha }}"
+          K_SHA="$(git ls-remote https://github.com/meizu20-m2381/android_kernel_meizu_m2381-ack-6.18-lts.git "$K_REF" | awk '{print $1}' | head -n1)"
+          M_SHA="$(git ls-remote https://github.com/meizu20-m2381/android_kernel_meizu_m2381-modules.git "$M_REF" | awk '{print $1}' | head -n1)"
+          KEY="ak3-built-shas-${S_SHA}-${K_SHA:-$K_REF}-${M_SHA:-$M_REF}"
+          echo "cache_key=$KEY" >> "$GITHUB_OUTPUT"
+          echo "kernel_ref=${K_SHA:-$K_REF}" >> "$GITHUB_OUTPUT"
+          echo "modules_ref=${M_SHA:-$M_REF}" >> "$GITHUB_OUTPUT"
+          echo "Resolved key: $KEY"
+
+      - name: Check if already built for these SHAs
+        id: prev
+        if: github.event_name == 'schedule'
+        uses: actions/cache/restore@v4
+        with:
+          path: .built-marker
+          key: ${{ steps.shas.outputs.cache_key }}
+
+      - name: Decide whether to build
+        id: decide
+        run: |
+          if [ "${{ github.event_name }}" != "schedule" ]; then
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          elif [ "${{ steps.prev.outputs.cache-hit }}" = "true" ]; then
+            echo "No new commits across gki-build / ack-6.18-lts / m2381-modules; skipping scheduled build."
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "New commits detected; triggering scheduled build."
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  tools:
+    needs: check-changes
+    if: needs.check-changes.outputs.should_build == 'true'
+    runs-on: ubuntu-24.04
+    outputs:
+      bakasu_ref: ${{ steps.bakasu.outputs.ref }}
+      kernel_ref: ${{ steps.kernel.outputs.commit }}
+    steps:
+      - name: Checkout gki-build
+        uses: actions/checkout@v4
+        with:
+          path: gki-build
+
+      - name: Checkout ACK 6.18-lts (for BakaSU/upstream.mk)
+        id: kernel
+        uses: actions/checkout@v4
+        with:
+          repository: meizu20-m2381/android_kernel_meizu_m2381-ack-6.18-lts
+          ref: ${{ needs.check-changes.outputs.kernel_ref }}
+          path: ack-6.18-lts
+          fetch-depth: 1
+
+      - name: Resolve BakaSU commit and checkout
+        id: bakasu
+        env:
+          BAKASU_INPUT: ${{ inputs.bakasu_ref }}
+        run: |
+          REF="$BAKASU_INPUT"
+          if [ -z "$REF" ] && [ -f ack-6.18-lts/BakaSU/upstream.mk ]; then
+            REF="$(grep -E '^KSU_UPSTREAM_COMMIT[[:space:]:]' ack-6.18-lts/BakaSU/upstream.mk | awk -F':=' '{print $2}' | tr -d '[:space:]')"
+          fi
+          REF="${REF:-main}"
+          git clone --no-checkout https://github.com/Baka-SU/BakaSU.git BakaSU
+          git -C BakaSU fetch --tags origin "$REF"
+          git -C BakaSU checkout --detach FETCH_HEAD
+          echo "ref=$(git -C BakaSU rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache & install Android NDK (${{ env.NDK_VER }})
+        id: ndk
+        uses: actions/cache@v4
+        with:
+          path: toolchain/${{ env.NDK_VER }}
+          key: ndk-${{ env.NDK_VER }}-v1
+      - if: steps.ndk.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p toolchain
+          curl -fsSL "https://dl.google.com/android/repository/${{ env.NDK_VER }}-linux.zip" -o ndk.zip
+          unzip -q ndk.zip -d toolchain
+          rm -f ndk.zip
+
+      - name: Build fastmod, ksud and ksuinit
+        run: |
+          rustup toolchain install nightly --profile minimal --target aarch64-linux-android
+          export ANDROID_NDK_HOME="$PWD/toolchain/${{ env.NDK_VER }}"
+          NDK_TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64"
+          NDK_BIN="$NDK_TOOLCHAIN/bin"
+          NDK_CC="$NDK_BIN/aarch64-linux-android33-clang"
+          make -C gki-build/fastmod CC="$NDK_CC"
+
+          (
+            cd BakaSU/userspace/ksud
+            CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_CC" \
+            CC_aarch64_linux_android="$NDK_CC" \
+            CXX_aarch64_linux_android="$NDK_BIN/aarch64-linux-android26-clang++" \
+            AR_aarch64_linux_android="$NDK_BIN/llvm-ar" \
+            BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="--sysroot=$NDK_TOOLCHAIN/sysroot" \
+            cargo +nightly build --locked --release --target aarch64-linux-android
+          )
+
+          (
+            cd BakaSU
+            source .github/scripts/setup-rust-build.sh aarch64-linux-android 26
+            BUILTINS="$($CLANG_PATH --print-resource-dir)/lib/linux/libclang_rt.builtins-aarch64-android.a"
+            test -f "$BUILTINS"
+            export RUSTFLAGS="-C target-feature=+crt-static -C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wno-unused-command-line-argument -C link-arg=$BUILTINS"
+            cd userspace/ksuinit
+            cargo +nightly build --locked --release --target aarch64-linux-android
+          )
+
+          install -Dm755 BakaSU/userspace/ksuinit/target/aarch64-linux-android/release/ksuinit tools-bin/ksuinit
+          install -Dm755 gki-build/fastmod/fastmod tools-bin/fastmod
+          install -Dm755 BakaSU/userspace/ksud/target/aarch64-linux-android/release/ksud tools-bin/ksud
+
+      - name: Upload shared userspace tools
+        uses: actions/upload-artifact@v4
+        with:
+          name: m2381-userspace-tools
+          path: tools-bin/
+          if-no-files-found: error
+          retention-days: 1
+
+  build-lts:
+    needs: [check-changes, tools]
+    runs-on: ubuntu-24.04
+    env:
+      RUSTUP_TOOLCHAIN: "1.100.0"
+    steps:
+      - name: Maximize free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+
+      - name: Checkout gki-build
+        uses: actions/checkout@v4
+        with:
+          path: gki-build
+
+      - name: Checkout ACK 6.18-lts kernel
+        uses: actions/checkout@v4
+        with:
+          repository: meizu20-m2381/android_kernel_meizu_m2381-ack-6.18-lts
+          ref: ${{ needs.check-changes.outputs.kernel_ref }}
+          path: ack-6.18-lts
+          fetch-depth: 1
+
+      - name: Checkout out-of-tree modules
+        uses: actions/checkout@v4
+        with:
+          repository: meizu20-m2381/android_kernel_meizu_m2381-modules
+          ref: ${{ needs.check-changes.outputs.modules_ref }}
+          path: m2381-modules
+          fetch-depth: 1
+
+      - name: Checkout upstream AnyKernel3
+        uses: actions/checkout@v4
+        with:
+          repository: osm0sis/AnyKernel3
+          ref: "41f04bdb4ee30a44e429c2c1131d5e8bb32b15f1"
+          path: AnyKernel3
+          fetch-depth: 1
+
+      - name: Download shared userspace tools
+        uses: actions/download-artifact@v4
+        with:
+          name: m2381-userspace-tools
+          path: tools-bin
+      - run: chmod +x tools-bin/fastmod tools-bin/ksud
+
+      - name: Install host build dependencies & mkbootimg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            bc bison build-essential cmake cpio flex libdw-dev libelf-dev libssl-dev \
+            kmod lz4 pahole python3 rsync unzip zip zlib1g-dev zstd curl git
+          git init -q tools-mkbootimg
+          git -C tools-mkbootimg fetch --depth=1 https://android.googlesource.com/platform/system/tools/mkbootimg "$MKBOOTIMG_REF"
+          git -C tools-mkbootimg checkout --detach FETCH_HEAD
+          chmod +x tools-mkbootimg/{mkbootimg.py,unpack_bootimg.py}
+          ln -s mkbootimg.py tools-mkbootimg/mkbootimg
+          ln -s unpack_bootimg.py tools-mkbootimg/unpack_bootimg
+          tools-mkbootimg/mkbootimg --help >/dev/null
+          tools-mkbootimg/unpack_bootimg --help >/dev/null
+          echo "$PWD/tools-mkbootimg" >> "$GITHUB_PATH"
+
+      - name: Restore AOSP Clang (${{ env.CLANG_TAG }})
+        id: clang
+        uses: actions/cache/restore@v4
+        with:
+          path: toolchain/${{ env.CLANG_TAG }}
+          key: aosp-${{ env.CLANG_TAG }}-v1
+      - name: Download AOSP Clang
+        if: steps.clang.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          CLANG_DIR="toolchain/${{ env.CLANG_TAG }}"
+          CLANG_URL="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main-kernel/${{ env.CLANG_TAG }}.tar.gz"
+          mkdir -p "$CLANG_DIR"
+          for attempt in 1 2 3; do
+            if curl -fsSL "$CLANG_URL" | tar -xz -C "$CLANG_DIR"; then
+              "$CLANG_DIR/bin/clang" --version
+              exit 0
+            fi
+            sleep "$((attempt * 5))"
+          done
+          exit 1
+
+      - name: Cache AOSP Clang before building
+        if: steps.clang.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: toolchain/${{ env.CLANG_TAG }}
+          key: ${{ steps.clang.outputs.cache-primary-key }}
+
+      - name: Install the kernel Rust toolchain and bindings generator
+        run: |
+          echo "LIBCLANG_PATH=$PWD/toolchain/${{ env.CLANG_TAG }}/lib" >> "$GITHUB_ENV"
+          # rustfmt is needed by modfinal when the out-of-tree step
+          # rebuilds an in-tree Rust-backed module group.
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal \
+            --component rust-src --component rustfmt
+          cargo install --locked --version 0.73.2 bindgen-cli
+
+      - name: Build pahole for LTS BTF generation
+        run: |
+          # Ubuntu 24.04's pahole 1.25 has a 4096 per-CPU variable limit.
+          git clone --branch v1.30 --depth=1 --recurse-submodules --shallow-submodules \
+            https://github.com/acmel/dwarves.git pahole-src
+          cmake -S pahole-src -B pahole-build -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=OFF -DCMAKE_INSTALL_PREFIX="$PWD/toolchain/pahole"
+          cmake --build pahole-build --parallel "$(nproc)"
+          cmake --install pahole-build
+          "$PWD/toolchain/pahole/bin/pahole" --version
+          echo "$PWD/toolchain/pahole/bin" >> "$GITHUB_PATH"
+
+      - name: Mount a short workspace path for Kbuild
+        run: |
+          # qcacld's include flags can exceed Linux's per-argument limit.
+          sudo mkdir -p "$BUILD_ROOT"
+          sudo mount --bind "$GITHUB_WORKSPACE" "$BUILD_ROOT"
+
+      - name: Build ACK 6.18-lts Image & in-tree modules
+        working-directory: ${{ env.BUILD_ROOT }}
+        run: |
+          sed -i 's|#define TRACE_INCLUDE_PATH /root/meizu20/.*|#define TRACE_INCLUDE_PATH ../../kernel/sched/walt|' \
+            ack-6.18-lts/kernel/sched/walt/trace.h \
+            ack-6.18-lts/kernel/sched/walt/perf_trace_counters.h
+          export PATH="$PWD/toolchain/${{ env.CLANG_TAG }}/bin:$HOME/.cargo/bin:$PATH"
+          export ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu-
+          make -C ack-6.18-lts O="$PWD/out-kernel" rustavailable
+          make -C ack-6.18-lts O="$PWD/out-kernel" gki_defconfig m2381_lts.config
+          # The package uses the built-in C Binder. Rust remains enabled for ashmem.
+          ./ack-6.18-lts/scripts/config --file out-kernel/.config -m CFG80211 -d ANDROID_BINDER_IPC_RUST
+          make -C ack-6.18-lts O="$PWD/out-kernel" olddefconfig
+          grep -Fxq 'CONFIG_RUST=y' out-kernel/.config
+          grep -Fxq 'CONFIG_ASHMEM=y' out-kernel/.config
+          grep -Fxq 'CONFIG_ANDROID_BINDER_IPC=y' out-kernel/.config
+          grep -Fxq 'CONFIG_CFI_ICALL_NORMALIZE_INTEGERS=y' out-kernel/.config
+          make -C ack-6.18-lts O="$PWD/out-kernel" -j"$(nproc)" \
+            CLANG_MLGO_INLINER_MODEL=arm64-mixed \
+            'RUSTFLAGS_ashmem.o=-A unreachable_code' \
+            Image modules
+          make -C ack-6.18-lts O="$PWD/out-kernel" \
+            INSTALL_MOD_PATH="$PWD/stage-intree" INSTALL_MOD_STRIP=1 modules_install
+
+      - name: Build out-of-tree & standalone bridge modules
+        working-directory: ${{ env.BUILD_ROOT }}
+        run: |
+          python3 gki-build/build.py build-modules \
+            --kernel-src ack-6.18-lts \
+            --kernel-out out-kernel \
+            --modules-src m2381-modules \
+            --extra-symvers "" \
+            --stage stage-outtree \
+            --clang-bin "$PWD/toolchain/${{ env.CLANG_TAG }}/bin" \
+            --jobs "$(nproc)"
+
+      - name: Check Kiwi and cfg80211 layouts
+        working-directory: ${{ env.BUILD_ROOT }}
+        run: |
+          # PAHOLE: the 1.30 built for BTF cannot read compressed DWARF.
+          PAHOLE=/usr/bin/pahole bash gki-build/scripts/check-cfg80211-abi.sh \
+            out-kernel/net/wireless/cfg80211.ko \
+            out-kernel/m2381-external/qcom/opensource/wlan/qcacld-3.0/kiwi_v2.ko
+
+      - name: Package LTS AnyKernel3 zip
+        id: pack
+        working-directory: ${{ env.BUILD_ROOT }}
+        run: |
+          REL="$(cat out-kernel/include/config/kernel.release)"
+          OUT_ZIP="$PWD/out/meizu20-ak3-lts-${REL}-full.zip"
+          ./gki-build/scripts/pack-ak3.sh \
+            --mode lts \
+            --kernel-image out-kernel/arch/arm64/boot/Image \
+            --kernel-release "$REL" \
+            --intree-stage stage-intree \
+            --outtree-stage stage-outtree \
+            --fastmod tools-bin/fastmod \
+            --ksud tools-bin/ksud \
+            --ak3-template AnyKernel3 \
+            --work-dir "$PWD/out-ak3-pack" \
+            --out-zip "$OUT_ZIP"
+          echo "release=$REL" >> "$GITHUB_OUTPUT"
+          echo "zip=$OUT_ZIP" >> "$GITHUB_OUTPUT"
+
+      - name: Check packaged LTS module dependencies and CRCs
+        working-directory: ${{ env.BUILD_ROOT }}
+        shell: bash
+        run: |
+          bash gki-build/scripts/check-ak3-modules.sh out-ak3-pack/vb/rd out-ak3-pack/payload-stage \
+            "${{ steps.pack.outputs.release }}" out-kernel/Module.symvers out-kernel
+
+      - name: Check LTS AK3 ZIP integrity and payload
+        working-directory: ${{ env.BUILD_ROOT }}
+        run: |
+          python3 gki-build/scripts/check-ak3-zip.py "${{ steps.pack.outputs.zip }}" out-kernel/arch/arm64/boot/Image \
+            lts "${{ steps.pack.outputs.release }}"
+
+      - name: Upload LTS AK3 package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: meizu20-ak3-lts-${{ steps.pack.outputs.release }}
+          path: ${{ steps.pack.outputs.zip }}
+          retention-days: 30
+
+  build-gki:
+    needs: [check-changes, tools]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Maximize free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+
+      - name: Checkout gki-build
+        uses: actions/checkout@v4
+        with:
+          path: gki-build
+
+      - name: Checkout ACK 6.18-lts (headers & in-tree drivers)
+        uses: actions/checkout@v4
+        with:
+          repository: meizu20-m2381/android_kernel_meizu_m2381-ack-6.18-lts
+          ref: ${{ needs.check-changes.outputs.kernel_ref }}
+          path: ack-6.18-lts
+          fetch-depth: 1
+
+      - name: Checkout out-of-tree modules
+        uses: actions/checkout@v4
+        with:
+          repository: meizu20-m2381/android_kernel_meizu_m2381-modules
+          ref: ${{ needs.check-changes.outputs.modules_ref }}
+          path: m2381-modules
+          fetch-depth: 1
+
+      - name: Checkout upstream AnyKernel3
+        uses: actions/checkout@v4
+        with:
+          repository: osm0sis/AnyKernel3
+          ref: "41f04bdb4ee30a44e429c2c1131d5e8bb32b15f1"
+          path: AnyKernel3
+          fetch-depth: 1
+
+      - name: Download shared userspace tools
+        uses: actions/download-artifact@v4
+        with:
+          name: m2381-userspace-tools
+          path: tools-bin
+      - run: chmod +x tools-bin/fastmod tools-bin/ksud tools-bin/ksuinit
+
+      - name: Install host build dependencies & mkbootimg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            bc bison build-essential cpio flex libdw-dev libelf-dev libssl-dev \
+            kmod libelf-dev lz4 pahole python3 rsync unzip zip zlib1g-dev zstd curl git
+          git init -q tools-mkbootimg
+          git -C tools-mkbootimg fetch --depth=1 https://android.googlesource.com/platform/system/tools/mkbootimg "$MKBOOTIMG_REF"
+          git -C tools-mkbootimg checkout --detach FETCH_HEAD
+          chmod +x tools-mkbootimg/{mkbootimg.py,unpack_bootimg.py}
+          ln -s mkbootimg.py tools-mkbootimg/mkbootimg
+          ln -s unpack_bootimg.py tools-mkbootimg/unpack_bootimg
+          tools-mkbootimg/mkbootimg --help >/dev/null
+          tools-mkbootimg/unpack_bootimg --help >/dev/null
+          echo "$PWD/tools-mkbootimg" >> "$GITHUB_PATH"
+
+      - name: Fetch official Google GKI artifacts
+        run: |
+          python3 gki-build/build.py fetch-gki --build-id "$GKI_BUILD_ID" --out prebuilt-gki
+          BASE="https://ci.android.com/builds/submitted/$GKI_BUILD_ID/kernel_aarch64/latest/raw"
+          for file in System.map vmlinux modules.builtin modules.builtin.modinfo; do
+            curl -fsSL --retry 3 "$BASE/$file" -o "prebuilt-gki/$file"
+          done
+
+      - name: Mount a short workspace path for Kbuild
+        run: |
+          sudo mkdir -p "$BUILD_ROOT"
+          sudo mount --bind "$GITHUB_WORKSPACE" "$BUILD_ROOT"
+
+      - name: Prepare BakaSU against the official GKI source and config
+        working-directory: ${{ env.BUILD_ROOT }}
+        run: |
+          MANIFEST="prebuilt-gki/manifest_$GKI_BUILD_ID.xml"
+          manifest_revision() {
+            python3 - "$MANIFEST" "$1" <<'PYTHON'
+          import re
+          import sys
+          from xml.etree import ElementTree
+
+          project, = (
+              node for node in ElementTree.parse(sys.argv[1]).findall("project")
+              if node.get("path") == sys.argv[2]
+          )
+          revision = project.attrib["revision"]
+          if not re.fullmatch(r"[0-9a-f]{40}", revision):
+              raise SystemExit(f"Expected a pinned commit for {sys.argv[2]}")
+          print(revision)
+          PYTHON
+          }
+          ACK_REF="$(manifest_revision common)"
+          CLANG_REF="$(manifest_revision prebuilts/clang/host/linux-x86)"
+          RUST_REF="$(manifest_revision prebuilts/rust-toolchain/linux-x86)"
+          mkdir -p google-ack out-google-bakasu toolchain/gki-clang toolchain/gki-rust
+          curl -fsSL --retry 3 "https://android.googlesource.com/kernel/common/+archive/$ACK_REF.tar.gz" \
+            | tar -xz -C google-ack
+          bash google-ack/scripts/extract-ikconfig prebuilt-gki/Image > out-google-bakasu/.config
+          CLANG_VERSION="$(sed -n 's/^CLANG_VERSION="\(r[a-z0-9]*\)"$/\1/p' google-ack/build.config.constants)"
+          test -n "$CLANG_VERSION"
+          curl -fsSL --retry 3 \
+            "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/$CLANG_REF/clang-$CLANG_VERSION.tar.gz" \
+            | tar -xz -C toolchain/gki-clang
+          # Android 17 GKI R17 uses the AOSP Rust 1.91.1.p3 prebuilt.
+          curl -fsSL --retry 3 \
+            "https://android.googlesource.com/platform/prebuilts/rust-toolchain/linux-x86/+archive/$RUST_REF/1.91.1.p3.tar.gz" \
+            | tar -xz -C toolchain/gki-rust
+          cargo install --locked --version 0.72.1 bindgen-cli
+          {
+            echo "GKI_CLANG_BIN=$PWD/toolchain/gki-clang/bin"
+            echo "GKI_RUST_BIN=$PWD/toolchain/gki-rust/bin"
+          } >> "$GITHUB_ENV"
+
+      - name: Build BakaSU LKM (kernelsu.ko) for GKI
+        working-directory: ${{ env.BUILD_ROOT }}
+        run: |
+          export PATH="$GKI_CLANG_BIN:$GKI_RUST_BIN:$HOME/.cargo/bin:$PATH"
+          export LIBCLANG_PATH="$GKI_CLANG_BIN/../lib"
+          export LD_LIBRARY_PATH="$GKI_RUST_BIN/../lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          export ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu-
+          REL="$(sed -n 's/^kernel_release=//p' prebuilt-gki/gki-info.txt)"
+          kbuild=(make -C google-ack O="$PWD/out-google-bakasu" HOSTCC=gcc KERNELRELEASE="$REL" -j"$(nproc)")
+          grep -Fxq "CONFIG_CC_VERSION_TEXT=\"$(clang --version | sed -n '1p')\"" out-google-bakasu/.config
+          grep -Fxq "CONFIG_RUSTC_VERSION_TEXT=\"$(rustc --version)\"" out-google-bakasu/.config
+          "${kbuild[@]}" olddefconfig
+          grep -Fxq 'CONFIG_RUST=y' out-google-bakasu/.config
+          grep -Fxq 'CONFIG_CFI_ICALL_NORMALIZE_INTEGERS=y' out-google-bakasu/.config
+          "${kbuild[@]}" modules_prepare
+          cp prebuilt-gki/vmlinux.symvers out-google-bakasu/Module.symvers
+          python3 gki-build/scripts/check-gki-module-abi.py --protected-module-list \
+            google-ack/bazel/modules_private.bzl > out-google-bakasu/protected_module_names_list
+          REF="${{ needs.tools.outputs.bakasu_ref }}"
+          git clone --no-checkout https://github.com/Baka-SU/BakaSU.git BakaSU
+          git -C BakaSU fetch --tags origin "$REF"
+          git -C BakaSU checkout FETCH_HEAD
+          # Android 17 6.18 GKI exports VFS symbols under the ANDROID_GKI_*
+          # namespace. BakaSU 44011d7b only imports the non-ANDROID namespace,
+          # so backport the upstream one-liner (BakaSU 61cda860) instead of
+          # disabling modpost's namespace check.
+          KSU_INIT=BakaSU/kernel/core/init.c
+          GKI_NS='MODULE_IMPORT_NS("ANDROID_GKI_VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver");'
+          if ! grep -qF "$GKI_NS" "$KSU_INIT"; then
+            sed -i '/MODULE_IMPORT_NS("VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver");/a\'"$GKI_NS" "$KSU_INIT"
+          fi
+          grep -qF "$GKI_NS" "$KSU_INIT"
+          # modules_prepare doesn't generate the SELinux headers used by BakaSU.
+          "${kbuild[@]}" security/selinux/avc.o
+          # LKM is loaded by ksuinit, which relocates unresolved symbols from
+          # /proc/kallsyms (see docs/KSU_BAKASU_NOTES.md section 12). Limit the
+          # warning override to this module build; the in-tree and vendor
+          # modules built in the other steps keep strict modpost checks.
+          "${kbuild[@]}" \
+            M="$PWD/BakaSU/kernel" \
+            CONFIG_KSU=m CONFIG_KSU_TRACEPOINT_HOOK=y \
+            CONFIG_KSU_MULTI_MANAGER_SUPPORT=y CONFIG_KSU_DEBUG=n \
+            CONFIG_KSU_TOOLKIT_SUPPORT=n KBUILD_MODPOST_WARN=1 modules
+          # init_boot has a fixed 8 MiB partition; DDK/debug-info builds of
+          # kernelsu.ko do not fit. Strip debug info and verify the namespace
+          # imports and vermagic survive before packaging.
+          python3 gki-build/scripts/check-gki-module-abi.py --task-layout \
+            prebuilt-gki/vmlinux BakaSU/kernel/kernelsu.ko
+          llvm-strip --strip-debug BakaSU/kernel/kernelsu.ko
+          llvm-readelf -p .modinfo BakaSU/kernel/kernelsu.ko | grep -qF 'import_ns=ANDROID_GKI_VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver'
+          llvm-readelf -p .modinfo BakaSU/kernel/kernelsu.ko | grep -q 'vermagic='
+          # ksuinit resolves LKM relocations from kallsyms, including unexported names.
+          export LC_ALL=C
+          llvm-nm --undefined-only --just-symbol-name BakaSU/kernel/kernelsu.ko | sort -u > ksu-imports.txt
+          awk 'NF >= 3 {print $3}' prebuilt-gki/System.map | sort -u > gki-symbols.txt
+          comm -23 ksu-imports.txt gki-symbols.txt > unresolved-ksu.txt
+          if [ -s unresolved-ksu.txt ]; then
+            cat unresolved-ksu.txt
+            echo "::error::BakaSU LKM imports missing from the official GKI System.map"
+            exit 1
+          fi
+          ls -l BakaSU/kernel/kernelsu.ko
+
+      - name: Build device modules against Google GKI headers
+        working-directory: ${{ env.BUILD_ROOT }}
+        run: |
+          export PATH="$GKI_CLANG_BIN:$GKI_RUST_BIN:$HOME/.cargo/bin:$PATH"
+          export LIBCLANG_PATH="$GKI_CLANG_BIN/../lib"
+          export LD_LIBRARY_PATH="$GKI_RUST_BIN/../lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          bash gki-build/scripts/build-gki-device-drivers.sh \
+            google-ack ack-6.18-lts out-google-bakasu prebuilt-gki stage-intree
+
+      - name: Build out-of-tree & standalone modules for GKI
+        working-directory: ${{ env.BUILD_ROOT }}
+        run: |
+          export PATH="$GKI_CLANG_BIN:$GKI_RUST_BIN:$HOME/.cargo/bin:$PATH"
+          export LIBCLANG_PATH="$GKI_CLANG_BIN/../lib"
+          export LD_LIBRARY_PATH="$GKI_RUST_BIN/../lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          git -C m2381-modules apply "$PWD/gki-build/configs/google-gki-r17-compat.patch"
+          # These protected providers come only from Google's signed archive.
+          sed -i '/^obj-y += \(bluetooth\|net_bluetooth\|net_bluetooth_hidp\|net_bluetooth_rfcomm\|net_rfkill\)\/$/d' \
+            m2381-modules/qcom/soc/Kbuild
+          python3 gki-build/build.py build-modules \
+            --kernel-src google-ack \
+            --kernel-out out-google-bakasu \
+            --modules-src m2381-modules \
+            --extra-symvers "" \
+            --stage stage-outtree \
+            --clang-bin "$GKI_CLANG_BIN" \
+            --jobs "$(nproc)"
+
+      - name: Check vendor task layout against the official GKI
+        working-directory: ${{ env.BUILD_ROOT }}
+        run: |
+          python3 gki-build/scripts/check-gki-module-abi.py --task-layout prebuilt-gki/vmlinux \
+            out-google-bakasu/device-walt/sched-walt.ko \
+            out-google-bakasu/m2381-external/qcom/opensource/graphics-kernel/msm_kgsl.ko
+
+      - name: Check Kiwi and cfg80211 layouts
+        working-directory: ${{ env.BUILD_ROOT }}
+        run: |
+          bash gki-build/scripts/check-cfg80211-abi.sh \
+            out-google-bakasu/device-cfg80211/cfg80211.ko \
+            out-google-bakasu/m2381-external/qcom/opensource/wlan/qcacld-3.0/kiwi_v2.ko
+
+      - name: Package GKI AnyKernel3 zip
+        id: pack
+        working-directory: ${{ env.BUILD_ROOT }}
+        run: |
+          REL="$(sed -n 's/^kernel_release=//p' prebuilt-gki/gki-info.txt)"
+          test -n "$REL"
+          OUT_ZIP="$PWD/out/meizu20-ak3-gki-${REL}-ab${GKI_BUILD_ID}-full.zip"
+          ./gki-build/scripts/pack-ak3.sh \
+            --mode gki \
+            --kernel-image prebuilt-gki/Image \
+            --kernel-release "$REL" \
+            --intree-stage stage-intree \
+            --outtree-stage stage-outtree \
+            --signed-dir prebuilt-gki/signed-sysdlkm \
+            --ksuinit tools-bin/ksuinit \
+            --kernelsu-ko BakaSU/kernel/kernelsu.ko \
+            --fastmod tools-bin/fastmod \
+            --ksud tools-bin/ksud \
+            --ak3-template AnyKernel3 \
+            --work-dir "$PWD/out-ak3-pack" \
+            --out-zip "$OUT_ZIP"
+          echo "release=$REL" >> "$GITHUB_OUTPUT"
+          echo "zip=$OUT_ZIP" >> "$GITHUB_OUTPUT"
+
+      - name: Check packaged GKI module dependencies and CRCs
+        working-directory: ${{ env.BUILD_ROOT }}
+        shell: bash
+        run: |
+          bash gki-build/scripts/check-ak3-modules.sh out-ak3-pack/vb/rd out-ak3-pack/payload-stage \
+            "${{ steps.pack.outputs.release }}" prebuilt-gki/vmlinux.symvers prebuilt-gki
+
+      - name: Check GKI AK3 ZIP integrity and payload
+        working-directory: ${{ env.BUILD_ROOT }}
+        run: |
+          python3 gki-build/scripts/check-ak3-zip.py "${{ steps.pack.outputs.zip }}" prebuilt-gki/Image \
+            gki "${{ steps.pack.outputs.release }}" prebuilt-gki/signed-sysdlkm
+          python3 gki-build/scripts/check-gki-module-abi.py \
+            "$GKI_CLANG_BIN/llvm-readelf" prebuilt-gki/vmlinux prebuilt-gki/signed-sysdlkm \
+            out-ak3-pack/vb/rd/lib/modules out-ak3-pack/payload-stage BakaSU/kernel/kernelsu.ko
+
+      - name: Upload GKI AK3 package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: meizu20-ak3-gki-${{ steps.pack.outputs.release }}
+          path: ${{ steps.pack.outputs.zip }}
+          retention-days: 30
+
+  save-cache:
+    needs: [check-changes, build-lts, build-gki]
+    if: needs.check-changes.outputs.should_build == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo "${{ needs.check-changes.outputs.cache_key }}" > .built-marker
+      - uses: actions/cache/save@v4
+        with:
+          path: .built-marker
+          key: ${{ needs.check-changes.outputs.cache_key }}

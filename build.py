@@ -28,12 +28,35 @@ def load_module_macros(conf_path: pathlib.Path) -> str:
         s = line.strip()
         if s and not s.startswith("#"):
             defs.append(s)
-    return "KCFLAGS=-Wno-unused-but-set-global " + " ".join(defs)
+    return " ".join(defs)
+
+
+def clang_host_and_kernel_flags(env, kernel_flags=""):
+    flag = "-Wunused-but-set-global"
+    probe = subprocess.run(
+        ["clang", "-Werror", flag, "-x", "c", "-fsyntax-only", "-"],
+        input="", text=True, env=env, capture_output=True,
+    )
+    if probe.returncode != 0:
+        return [f"KCFLAGS={kernel_flags}"]
+    disable_warning = "-Wno-unused-but-set-global"
+    return [
+        f"HOSTCFLAGS={disable_warning}",
+        f"KCFLAGS={disable_warning} {kernel_flags}".rstrip(),
+    ]
 
 
 def fetch_gki_artifacts(build_id: str, dest: pathlib.Path) -> None:
+    if not build_id.isascii() or not build_id.isdecimal():
+        raise ValueError("Google GKI build ID must be numeric")
     dest.mkdir(parents=True, exist_ok=True)
     base = f"https://ci.android.com/builds/submitted/{build_id}/kernel_aarch64/latest/raw/"
+    build_marker = dest / "build-id.txt"
+    if build_marker.exists() and build_marker.read_text().strip() != build_id:
+        raise ValueError(f"{dest} contains artifacts from a different Google GKI build")
+    if not build_marker.exists() and any(dest.iterdir()):
+        raise ValueError(f"{dest} contains artifacts without a Google GKI build ID")
+    build_marker.write_text(build_id + "\n")
     for name in [
         "gki-info.txt",
         "vmlinux.symvers",
@@ -48,17 +71,28 @@ def fetch_gki_artifacts(build_id: str, dest: pathlib.Path) -> None:
         print(f"[fetch] downloading {base}{name} ...")
         req = urllib.request.Request(base + name, headers={"User-Agent": "curl/8.0"})
         with urllib.request.urlopen(req, timeout=120) as r:
-            out.write_bytes(r.read())
+            partial = out.with_suffix(out.suffix + ".partial")
+            with partial.open("wb") as f:
+                shutil.copyfileobj(r, f)
+            partial.replace(out)
 
     # Extract the 16 GKI-protected signed modules for this exact build ID
     signed_dir = dest / "signed-sysdlkm"
     signed_dir.mkdir(exist_ok=True)
+    found = set()
     with tarfile.open(dest / "system_dlkm_staging_archive.tar.gz", "r:gz") as tf:
         for member in tf.getmembers():
-            base_name = os.path.basename(member.name)
-            if base_name in GKI_SIGNED_MODULES and member.isfile():
+            path = pathlib.PurePosixPath(member.name)
+            base_name = path.name
+            if path.parent == pathlib.PurePosixPath("flatten/lib/modules") and base_name in GKI_SIGNED_MODULES and member.isfile():
                 data = tf.extractfile(member).read()
+                if base_name in found or not data.endswith(b"~Module signature appended~\n"):
+                    raise ValueError(f"Duplicate or unsigned Google GKI module: {base_name}")
                 (signed_dir / base_name).write_bytes(data)
+                found.add(base_name)
+    missing = GKI_SIGNED_MODULES - found
+    if missing:
+        raise ValueError(f"Missing modules from Google GKI build {build_id}: {', '.join(sorted(missing))}")
     print(f"[fetch] extracted {len(list(signed_dir.glob('*.ko')))} signed GKI modules into {signed_dir}")
     # Also extract exact __crc_* exported symbols from signed GKI system_dlkm modules
     readelf = shutil.which("llvm-readelf") or shutil.which("readelf")
@@ -124,13 +158,14 @@ def build_outtree(args) -> None:
     if args.clang_bin:
         env["PATH"] = str(pathlib.Path(args.clang_bin).resolve()) + ":" + env["PATH"]
 
-    kcflags_str = load_module_macros(conf)
+    compiler_flags = clang_host_and_kernel_flags(env, load_module_macros(conf))
+    # The audio build needs the whole assignment plus its own include.
+    kcflags_str = next(f for f in compiler_flags if f.startswith("KCFLAGS="))
     base_make = [
         "make", "-C", str(ack), f"O={kout}",
         "ARCH=arm64", "LLVM=1", "LLVM_IAS=1", "CROSS_COMPILE=aarch64-linux-gnu-",
         f"NOSTDINC_FLAGS=-nostdinc -I{vinc} -I{vinc}/uapi",
-        "HOSTCFLAGS=-Wno-unused-but-set-global",
-        kcflags_str,
+        *compiler_flags,
         f"-j{args.jobs}",
     ]
 
@@ -148,7 +183,7 @@ def build_outtree(args) -> None:
         if r.returncode != 0:
             sys.exit(r.returncode)
         inst = [
-            f"INSTALL_MOD_PATH={stage}", "INSTALL_MOD_STRIP=1", "INSTALL_MOD_DIR=extra",
+            f"INSTALL_MOD_PATH={stage}", "INSTALL_MOD_STRIP=1", "INSTALL_MOD_DIR=extra", "DEPMOD=true",
             "modules_install",
         ]
         r2 = subprocess.run(cmd + inst, env=env)
@@ -191,6 +226,59 @@ def build_outtree(args) -> None:
     cld = f"{wifi}/qcacld-3.0"
     bt = "qcom/opensource/bt-kernel"
     rmnet = "qcom/opensource/datarmnet/core"
+
+    soc_kbuild = ext / "qcom/soc/Kbuild"
+    defer_usb = (
+        only_set is None
+        and soc_kbuild.is_file()
+        and "M2381_DEFER_USB_CLIENTS" in soc_kbuild.read_text()
+    )
+    if soc_kbuild.parent.is_dir():
+        soc_args = ["KBUILD_MODPOST_WARN=1"]
+        if defer_usb:
+            soc_args.append("M2381_DEFER_USB_CLIENTS=1")
+        maybe("soc", "qcom/soc", soc_args)
+
+    sa_root = pathlib.Path(__file__).resolve().parent / "standalone"
+    if only_set is None and sa_root.is_dir():
+        sa_list = ["eusb2", "panel_regulator", "tmecom", "ice", "soc_usb", "drm_dp", "geni", "ufs", "dwc3"]
+        if getattr(args, "with_walt", False):
+            sa_list = ["walt"] + sa_list
+        for sa_name in sa_list:
+            if (sa_root / sa_name).is_dir():
+                sa_dir = sa_root / sa_name
+                sa_mo = kout / "m2381-standalone" / sa_name
+                sa_mo.mkdir(parents=True, exist_ok=True)
+                sa_cmd = base_make + [
+                    f"VENDOR_INC={vinc}",
+                    f"M={sa_dir}", f"MO={sa_mo}", f"KBUILD_EXTRA_SYMBOLS={all_sv}",
+                ]
+                print(f"==> [STANDALONE] {sa_name}", flush=True)
+                r = subprocess.run(sa_cmd + ["modules"], env=env)
+                if r.returncode != 0:
+                    sys.exit(r.returncode)
+                r2 = subprocess.run(sa_cmd + [
+                    f"INSTALL_MOD_PATH={stage}", "INSTALL_MOD_STRIP=1", "INSTALL_MOD_DIR=extra", "DEPMOD=true",
+                    "modules_install",
+                ], env=env)
+                if r2.returncode != 0:
+                    sys.exit(r2.returncode)
+                sv = sa_mo / "Module.symvers"
+                if sv.exists() and sv.stat().st_size > 0:
+                    by_sym = {}
+                    for line in all_sv.read_text().splitlines():
+                        parts = line.split("\t")
+                        if len(parts) >= 2:
+                            by_sym[parts[1]] = line
+                    for line in sv.read_text().splitlines():
+                        parts = line.split("\t")
+                        if len(parts) >= 2:
+                            by_sym[parts[1]] = line
+                    all_sv.write_text("\n".join(by_sym.values()) + "\n")
+
+    if defer_usb:
+        extbuild("qcom/soc/sound_usb_qcom")
+        extbuild("qcom/soc/usb_gadget_function")
 
     for p in [
         "meizu/system", f"{touch}/mz_gesture", "meizu/power-notify", "meizu/storage",
@@ -243,7 +331,7 @@ def build_outtree(args) -> None:
         f"WLAN_PLATFORM_ROOT={ext}/{wlan}", "CONFIG_CNSS_OUT_OF_TREE=y",
         "CONFIG_CNSS_GENL=m", "CONFIG_WCNSS_MEM_PRE_ALLOC=m", "CONFIG_CNSS_UTILS=m",
         "CONFIG_CNSS_QMI_SVC=m", "CONFIG_CNSS_PLAT_IPC_QMI_SVC=m",
-        "CONFIG_CNSS2=m", "CONFIG_CNSS2_QMI=y", "CONFIG_PCI_MSM=y", "CONFIG_CNSS_HW_SECURE_DISABLE=y",
+        "CONFIG_CNSS2=m", "CONFIG_CNSS2_QMI=y", "CONFIG_PCI_MSM=y", "CONFIG_CNSS_HW_SECURE_DISABLE=y", "KBUILD_MODPOST_WARN=1",
     ])
     maybe("cld", cld, [
         "ANDROID_BUILD_TOP=", f"WLAN_PLATFORM_ROOT={ext}/{wlan}", f"WLAN_ROOT={ext}/{cld}",
@@ -253,7 +341,7 @@ def build_outtree(args) -> None:
         "CONFIG_ARCH_KALAMA=y", "CONFIG_CNSS_OUT_OF_TREE=y", "CONFIG_CNSS2=m", "CONFIG_CNSS2_QMI=y", "CONFIG_PCI_MSM=y",
         "CONFIG_CNSS_UTILS=m", "CONFIG_CNSS_GENL=m", "CONFIG_WCNSS_MEM_PRE_ALLOC=m",
         "CONFIG_CNSS_QMI_SVC=m", "CONFIG_CNSS_PLAT_IPC_QMI_SVC=m", "CONFIG_CNSS_HW_SECURE_DISABLE=y",
-        "BOARD_PLATFORM=kalama", "MODNAME=kiwi_v2",
+        "BOARD_PLATFORM=kalama", "MODNAME=kiwi_v2", "KBUILD_MODPOST_WARN=1",
     ])
     maybe("bt", bt, [
         f"BT_ROOT={ext}/{bt}", "CONFIG_MSM_BT_POWER=m", "CONFIG_BTFM_SLIM=m",
@@ -269,11 +357,74 @@ def build_outtree(args) -> None:
     print("OUTTREE BUILD COMPLETE!", flush=True)
 
 
+
+def build_standalone(args) -> None:
+    ack = pathlib.Path(args.kernel_src).resolve()
+    kout = pathlib.Path(args.kernel_out).resolve()
+    ext = pathlib.Path(args.modules_src).resolve()
+    stage = pathlib.Path(args.stage).resolve()
+    vinc = ext / "include/vendor"
+    sa_root = pathlib.Path(__file__).resolve().parent / "standalone"
+    all_sv = kout / "m2381-outtree-all.symvers"
+    if not all_sv.exists():
+        all_sv.write_text("")
+
+    env = os.environ.copy()
+    if args.clang_bin:
+        env["PATH"] = str(pathlib.Path(args.clang_bin).resolve()) + ":" + env["PATH"]
+
+    targets = [
+        "eusb2", "panel_regulator", "tmecom", "ice",
+        "soc_usb", "drm_dp", "geni", "ufs", "dwc3",
+    ]
+    if args.only:
+        only_set = set(args.only.split(","))
+        targets = [t for t in targets if t in only_set]
+
+    compiler_flags = clang_host_and_kernel_flags(env)
+    for name in targets:
+        m_dir = sa_root / name
+        mo_dir = kout / "m2381-standalone" / name
+        mo_dir.mkdir(parents=True, exist_ok=True)
+        cmd = [
+            "make", "-C", str(ack), f"O={kout}",
+            "ARCH=arm64", "LLVM=1", "LLVM_IAS=1", "CROSS_COMPILE=aarch64-linux-gnu-",
+            f"NOSTDINC_FLAGS=-nostdinc -I{vinc} -I{vinc}/uapi",
+            f"VENDOR_INC={vinc}",
+            *compiler_flags,
+            f"-j{args.jobs}",
+            f"M={m_dir}", f"MO={mo_dir}", f"KBUILD_EXTRA_SYMBOLS={all_sv}",
+        ]
+        print(f"==> [STANDALONE] {name}", flush=True)
+        r = subprocess.run(cmd + ["modules"], env=env)
+        if r.returncode != 0:
+            sys.exit(r.returncode)
+        r2 = subprocess.run(cmd + [
+            f"INSTALL_MOD_PATH={stage}", "INSTALL_MOD_STRIP=1", "INSTALL_MOD_DIR=extra", "DEPMOD=true",
+            "modules_install",
+        ], env=env)
+        if r2.returncode != 0:
+            sys.exit(r2.returncode)
+        sv = mo_dir / "Module.symvers"
+        if sv.exists() and sv.stat().st_size > 0:
+            by_sym = {}
+            for line in all_sv.read_text().splitlines():
+                parts = line.split("\t")
+                if len(parts) >= 2:
+                    by_sym[parts[1]] = line
+            for line in sv.read_text().splitlines():
+                parts = line.split("\t")
+                if len(parts) >= 2:
+                    by_sym[parts[1]] = line
+            all_sv.write_text("\n".join(by_sym.values()) + "\n")
+
+    print("STANDALONE BUILD COMPLETE!", flush=True)
+
 def main():
     p = argparse.ArgumentParser(description="Meizu 20 (M2381) GKI 6.18 / ACK 6.18-lts module builder")
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    f = sub.add_parser("fetch-gki", help="Download official GKI Image, vmlinux.symvers, and signed system_dlkm modules")
+    f = sub.add_parser("fetch-gki", help="Download the official GKI Image, matching metadata and signed modules")
     f.add_argument("--build-id", required=True, help="Google CI build ID, e.g. 17035987 (android17-6.18-2026-09_r17)")
     f.add_argument("--out", required=True, help="Destination directory")
 
@@ -286,12 +437,24 @@ def main():
     b.add_argument("--clang-bin", default="", help="Optional path to AOSP Clang bin directory")
     b.add_argument("--jobs", type=int, default=os.cpu_count() or 8)
     b.add_argument("--only", default="", help="Comma-separated subset of modules to build (e.g. audio,display,gpu)")
+    b.add_argument("--with-walt", action="store_true", help="Also build standalone/walt (sched-walt.ko) for pure GKI")
+
+    s = sub.add_parser("build-standalone", help="Build standalone GKI bridge drivers")
+    s.add_argument("--kernel-src", required=True)
+    s.add_argument("--kernel-out", required=True)
+    s.add_argument("--modules-src", required=True)
+    s.add_argument("--stage", required=True)
+    s.add_argument("--clang-bin", default="")
+    s.add_argument("--jobs", type=int, default=os.cpu_count() or 8)
+    s.add_argument("--only", default="")
 
     args = p.parse_args()
     if args.cmd == "fetch-gki":
         fetch_gki_artifacts(args.build_id, pathlib.Path(args.out))
     elif args.cmd == "build-modules":
         build_outtree(args)
+    elif args.cmd == "build-standalone":
+        build_standalone(args)
 
 
 if __name__ == "__main__":

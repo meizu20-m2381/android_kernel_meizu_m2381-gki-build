@@ -1,0 +1,31 @@
+import /system/etc/init/hw/init.rc
+import /system/etc/init
+import /system_ext/etc/init
+import /vendor/etc/init
+import /odm/etc/init
+import /product/etc/init
+
+on early-fs
+    exec_start vendor.modprobe
+    setprop vendor.all.modules.ready 1
+
+service vendor.modprobe /vendor/bin/sh -c "if ! test -d /sys/module/qcom_scm; then echo m2381-gki: missing qcom_scm; exit 1; fi; if ! test -d /sys/module/qcom_ice; then echo m2381-gki: missing qcom_ice; exit 1; fi; if ! test -d /sys/module/ufshcd_m2381; then echo m2381-gki: missing ufshcd_m2381; exit 1; fi; if ! test -d /sys/module/smcinvoke_dlkm; then echo m2381-gki: missing smcinvoke_dlkm; exit 1; fi; echo m2381-gki: required ramdisk modules registered"
+    override
+    class main
+    user root
+    group root system
+    disabled
+    stdio_to_kmsg
+    seclabel u:r:vendor_qti_init_shell:s0
+    oneshot
+    reboot_on_failure reboot,bootloader
+
+on fs
+    start m2381-gki-logcat
+
+service m2381-gki-logcat /system/bin/sh -c "/system/bin/sleep 5; /system/bin/ls -lZ /dev/smcinvoke /dev/qseecom /dev/dma_heap /sys/class/dma_heap /sys/class/smcinvoke > /metadata/m2381-gki61832-logcat.txt 2>&1; /system/bin/getprop ro.boot.keymaster >> /metadata/m2381-gki61832-logcat.txt; /system/bin/ps -AZ >> /metadata/m2381-gki61832-logcat.txt; /system/bin/sync"
+    user shell
+    group shell log
+    seclabel u:r:shell:s0
+    disabled
+    oneshot

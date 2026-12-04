@@ -225,6 +225,12 @@ static void reg_fixed_drop_boot_vote(void *data)
 {
 	struct fixed_voltage_data *drvdata = data;
 
+	/* Also called directly from sync_state; the devm action stays
+	 * registered and must be a no-op when it runs again on remove.
+	 */
+	if (!drvdata->boot_proxy)
+		return;
+
 	regulator_disable(drvdata->boot_proxy);
 	drvdata->boot_proxy = NULL;
 }
@@ -234,7 +240,7 @@ static void reg_fixed_sync_state(struct device *dev)
 	struct fixed_voltage_data *drvdata = dev_get_drvdata(dev);
 
 	if (drvdata->boot_proxy)
-		devm_release_action(dev, reg_fixed_drop_boot_vote, drvdata);
+		reg_fixed_drop_boot_vote(drvdata);
 }
 
 static int reg_fixed_voltage_probe(struct platform_device *pdev)

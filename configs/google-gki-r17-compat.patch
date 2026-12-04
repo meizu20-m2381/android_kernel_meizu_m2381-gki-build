@@ -1,0 +1,82 @@
+--- a/qcom/soc/iommu_arm_arm-smmu/arm-smmu-kalama-pt.c
++++ b/qcom/soc/iommu_arm_arm-smmu/arm-smmu-kalama-pt.c
+@@ -90,7 +90,7 @@
+ 		return NULL;
+ 	page = kalama_pt_new(gfp, d->secure_pt);
+ 	if (!page)
+-		page = mempool_alloc_preallocated(&d->secure_pt->pages);
++		page = mempool_alloc(&d->secure_pt->pages, GFP_ATOMIC);
+ 	return page ? page_address(page) : NULL;
+ }
+ 
+--- a/qcom/soc/clk/clk-regmap-vdd.c
++++ b/qcom/soc/clk/clk-regmap-vdd.c
+@@ -268,7 +268,8 @@
+ 	return vote;
+ 
+ release:
+-	devm_release_action(dev, clk_vdd_boot_cleanup, vote);
++	devm_remove_action(dev, clk_vdd_boot_cleanup, vote);
++	clk_vdd_boot_cleanup(vote);
+ 	return ERR_PTR(ret);
+ }
+ EXPORT_SYMBOL_GPL(devm_qcom_clk_vdd_boot_vote);
+--- a/qcom/soc/thermal_qcom/bcl_pmic5.c
++++ b/qcom/soc/thermal_qcom/bcl_pmic5.c
+@@ -732,7 +732,8 @@
+ 	}
+ 	ret = thermal_zone_device_enable(vbat->tz_dev);
+ 	if (ret) {
+-		devm_release_action(&pdev->dev, bcl_unregister_vbat, vbat->tz_dev);
++		devm_remove_action(&pdev->dev, bcl_unregister_vbat, vbat->tz_dev);
++		bcl_unregister_vbat(vbat->tz_dev);
+ 		vbat->tz_dev = NULL;
+ 	}
+ }
+--- a/qcom/soc/thermal_qcom/tsens.c
++++ b/qcom/soc/thermal_qcom/tsens.c
+@@ -1264,7 +1264,6 @@
+ 		if (priv->ops->enable)
+ 			priv->ops->enable(priv, i);
+ 
+-		devm_thermal_add_hwmon_sysfs(priv->dev, tzd);
+ 	}
+ 
+ 	/* VER_0 require to set MIN and MAX THRESH
+--- a/qcom/soc/thermal_qcom/qcom-spmi-temp-alarm.c
++++ b/qcom/soc/thermal_qcom/qcom-spmi-temp-alarm.c
+@@ -874,8 +874,6 @@
+ 	if (ret < 0)
+ 		return dev_err_probe(&pdev->dev, ret, "init failed\n");
+ 
+-	devm_thermal_add_hwmon_sysfs(&pdev->dev, chip->tz_dev);
+-
+ 	ret = devm_request_threaded_irq(&pdev->dev, irq, NULL, qpnp_tm_isr,
+ 					IRQF_ONESHOT, node->name, chip);
+ 	if (ret < 0)
+--- a/qcom/soc/soc_qcom_dcvs/plh_scmi.c
++++ b/qcom/soc/soc_qcom_dcvs/plh_scmi.c
+@@ -177,7 +177,10 @@
+ {
+ 	u16 stop = 0;
+ 
+-	sysfs_unmerge_group(msm_perf_kobject(), &plh_group);
++	struct attribute **attr;
++
++	for (attr = plh_attrs; *attr; ++attr)
++		sysfs_remove_file_from_group(msm_perf_kobject(), *attr, plh_group.name);
+ 	guard(mutex)(&plh_lock);
+ 	for (int i = PLH_SCROLL; i <= PLH_LAUNCH; i++)
+ 		if (client->state[i].active)
+--- a/qcom/soc/sound_usb_qcom/qc_audio_offload.c
++++ b/qcom/soc/sound_usb_qcom/qc_audio_offload.c
+@@ -1438,7 +1438,8 @@
+ 		goto drop_sync_ep;
+ 
+ 	uaudio_qdev->er_mapped = true;
+-	resp->interrupter_num = xhci_sideband_interrupter_id(uadev[card_num].sb);
++	/* Probe requires a fixed nonzero interrupter, also passed when creating it. */
++	resp->interrupter_num = uaudio_qdev->data->intr_num;
+ 
+ 	resp->speed_info = get_speed_info(subs->dev->speed);
+ 	if (resp->speed_info == USB_QMI_DEVICE_SPEED_INVALID_V01) {
