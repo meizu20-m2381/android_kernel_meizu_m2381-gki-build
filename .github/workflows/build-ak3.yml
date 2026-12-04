@@ -474,11 +474,20 @@ jobs:
             lts "${{ steps.pack.outputs.release }}"
 
       - name: Upload LTS AK3 package artifact
-        uses: actions/upload-artifact@v4
+        id: upload-ak3
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: meizu20-ak3-lts-${{ steps.pack.outputs.release }}
           path: ${{ steps.pack.outputs.zip }}
+          archive: false
+          if-no-files-found: error
           retention-days: 30
+
+      - name: Verify the uploaded LTS ZIP digest
+        env:
+          AK3_ZIP: ${{ steps.pack.outputs.zip }}
+          ARTIFACT_DIGEST: ${{ steps.upload-ak3.outputs.artifact-digest }}
+        run: |
+          printf '%s  %s\n' "${ARTIFACT_DIGEST#sha256:}" "$AK3_ZIP" | sha256sum --check
 
       - name: Save LTS ccache
         if: steps.lts-ccache.outputs.cache-hit != 'true'
@@ -831,11 +840,20 @@ jobs:
             out-ak3-pack/vb/rd/lib/modules out-ak3-pack/payload-stage BakaSU/kernel/kernelsu.ko
 
       - name: Upload GKI AK3 package artifact
-        uses: actions/upload-artifact@v4
+        id: upload-ak3
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: meizu20-ak3-gki-${{ steps.pack.outputs.release }}
           path: ${{ steps.pack.outputs.zip }}
+          archive: false
+          if-no-files-found: error
           retention-days: 30
+
+      - name: Verify the uploaded GKI ZIP digest
+        env:
+          AK3_ZIP: ${{ steps.pack.outputs.zip }}
+          ARTIFACT_DIGEST: ${{ steps.upload-ak3.outputs.artifact-digest }}
+        run: |
+          printf '%s  %s\n' "${ARTIFACT_DIGEST#sha256:}" "$AK3_ZIP" | sha256sum --check
 
       - name: Save GKI ccache
         if: steps.gki-ccache.outputs.cache-hit != 'true'

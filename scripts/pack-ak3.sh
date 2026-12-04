@@ -287,7 +287,7 @@ mkdir -p "$(dirname "$OUT_ZIP")"
 rm -f "$OUT_ZIP"
 (
   cd "$AK_DIR"
-  zip -r6 -q "$OUT_ZIP" .
+  zip -r9 -q "$OUT_ZIP" .
 )
 
 ls -lh "$OUT_ZIP"
