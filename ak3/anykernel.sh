@@ -89,26 +89,45 @@ m2381_verify_payload() (
     sha256sum -c SHA256SUMS >/dev/null;
 )
 m2381_verify_payload "$PAYLOAD_STAGE" || abort "payload verification failed";
+for file in ksud init.m2381-gki.rc 00-m2381-618-loader.sh 00-m2381-payload-cleanup.sh; do
+  [ -s "$AKHOME/payload/$file" ] || abort "missing payload/$file";
+done;
 ui_print "  verified $(wc -l < "$PAYLOAD_STAGE/modules.load") runtime modules";
 ui_print " ";
-ui_print "=== [1b/7] ensure the ksud binary speaks uapi 6 ===";
+ui_print "=== [2/7] verify and back up current partitions ===";
+for part in boot init_boot vendor_boot dtbo; do
+  [ -s "$AKHOME/images/$part.img" ] || abort "missing images/$part.img in package";
+  [ -b "/dev/block/by-name/$part$SLOT" ] || abort "$part$SLOT block device not found";
+done;
+mkdir -p "$BACKUP_DIR" || abort "cannot create $BACKUP_DIR";
+for part in boot init_boot vendor_boot dtbo; do
+  m2381_backup "$part";
+done;
+sync || abort "sync partition backups failed";
+ui_print "  rollback: fastboot flash boot$SLOT $BACKUP_DIR/boot$SLOT.img (etc.)";
+
+ui_print " ";
+ui_print "=== [3/7] prepare ksud and the runtime hooks ===";
 KSUD=/data/adb/ksud;
-if [ -x "$KSUD" ] && "$KSUD" --version 2>/dev/null | grep -q "uapi: 6"; then
-  ui_print "  kept $($KSUD --version 2>/dev/null)";
+KSUD_VERSION=$("$KSUD" --version 2>/dev/null);
+if printf '%s\n' "$KSUD_VERSION" | grep -Eq 'uapi: 6([^[:digit:]]|$)'; then
+  ui_print "  kept $KSUD_VERSION";
 else
-  [ -f "$KSUD" ] && cp -a "$KSUD" "$KSUD.bak-m2381-ak3";
-  cp -f "$AKHOME/payload/ksud" "$KSUD" || abort "install ksud failed";
-  chmod 0755 "$KSUD";
-  chcon u:object_r:ksu_file:s0 "$KSUD" 2>/dev/null || true;
+  if [ -f "$KSUD" ]; then
+    cp -a "$KSUD" "$KSUD.bak-m2381-ak3" || abort "backup ksud failed";
+  fi;
+  cp "$AKHOME/payload/ksud" "$WORK/ksud" &&
+    chmod 0755 "$WORK/ksud" || abort "stage ksud failed";
+  chcon u:object_r:ksu_file:s0 "$WORK/ksud" 2>/dev/null || true;
+  mv -f "$WORK/ksud" "$KSUD" || abort "install ksud failed";
   ui_print "  installed bundled ksud (uapi 6)";
 fi;
 
 ui_print " ";
-ui_print "=== [2/7] stage post-fs-data hook ===";
 mkdir -p /data/adb/post-fs-data.d || abort "cannot create post-fs-data.d";
 HOOK=/data/adb/post-fs-data.d/00-m2381-618-loader.sh;
 if [ -f "$HOOK" ]; then
-  mkdir -p "$BACKUP_DIR" && cp -p "$HOOK" "$BACKUP_DIR/" || abort "backup of previous hook failed";
+  cp -p "$HOOK" "$BACKUP_DIR/" || abort "backup of previous hook failed";
   if [ ! -f /data/adb/.m2381-legacy-loader.sh ] &&
     ! grep -Fxq '# M2381 AK3 payload dispatcher' "$HOOK"; then
     cp -p "$HOOK" /data/adb/.m2381-legacy-loader.sh || abort "preserve legacy loader failed";
@@ -120,7 +139,7 @@ cp -f "$AKHOME/payload/00-m2381-618-loader.sh" "$HOOK_STAGE" &&
 ui_print "  $HOOK";
 
 ui_print " ";
-ui_print "=== [3/7] install first-stage init rc into /metadata ===";
+ui_print "=== [4/7] install first-stage init rc into /metadata ===";
 if [ ! -d /metadata ]; then
   ui_print "  /metadata not mounted, trying to mount";
   mount /metadata 2>/dev/null;
@@ -131,17 +150,6 @@ cp -f "$AKHOME/payload/init.m2381-gki.rc" /metadata/m2381-gki61832/ || abort "co
 chmod 0644 /metadata/m2381-gki61832/init.m2381-gki.rc || abort "set init rc permissions failed";
 sync || abort "sync staged payload, hook and init rc failed";
 ui_print "  /metadata/m2381-gki61832/init.m2381-gki.rc";
-
-ui_print " ";
-ui_print "=== [4/7] backup current partitions ===";
-mkdir -p "$BACKUP_DIR" || abort "cannot create $BACKUP_DIR";
-for part in boot init_boot vendor_boot dtbo; do
-  [ -s "$AKHOME/images/$part.img" ] || abort "missing images/$part.img in package";
-  [ -b "/dev/block/by-name/$part$SLOT" ] || abort "$part$SLOT block device not found";
-  m2381_backup "$part";
-done;
-sync || abort "sync partition backups failed";
-ui_print "  rollback: fastboot flash boot$SLOT $BACKUP_DIR/boot$SLOT.img (etc.)";
 
 ui_print " ";
 ui_print "=== [5/7] flash dtbo$SLOT (6.18 overlay table) ===";

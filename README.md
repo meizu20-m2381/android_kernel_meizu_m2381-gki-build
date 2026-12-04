@@ -28,6 +28,8 @@ Run the **ACK 6.18 LTS AK3 Package** or **Google GKI AK3 Package** workflow in G
 
 The Google GKI workflow uses build `17035987` by default. The official Image and its 16 signed modules are copied byte for byte. BakaSU and the device modules are built from source with the official ACK revision, configuration, and toolchain recorded for that Image. The build takes Meizu device sources from the LTS repository and links against the Google and device exports included in the ZIP. Both workflows compare the Kiwi and cfg80211 structure layouts and check packaged dependencies, symbol CRCs, and ZIP payload integrity before upload.
 
+Full AK3 packages require a nonempty UAPI 6 fallback binary via `--ksud`.
+
 For manual LKM packaging, `scripts/pack-ak3.sh --mode gki` takes `--signed-dir` from the selected Google GKI build and `--ksuinit` and `--kernelsu-ko` from the current BakaSU build. `scripts/pack-init-boot.sh` uses those inputs with `prebuilt/init_boot-stock.img` to assemble the patched v4 image during packaging.
 
 Install either AK3 ZIP from a fully booted, rooted Android system with `/data` checkpointing enabled. LTS uses `/data/adb/m2381_kernel_6.18lts` and Google GKI uses `/data/adb/m2381_kernel_6.18gki`. The installer verifies the incoming payload and replaces the directory for that mode after writing the images. After the new kernel boots and loads its runtime modules successfully, the boot-completed hook removes the retired `m2381_lts_payloads`, `m2381_gki61832` and `m2381_gki61865` payloads and their legacy copies. The other mode's new directory is retained.

@@ -19,13 +19,3 @@ service vendor.modprobe /vendor/bin/sh -c "if ! test -d /sys/module/qcom_scm; th
     seclabel u:r:vendor_qti_init_shell:s0
     oneshot
     reboot_on_failure reboot,bootloader
-
-on fs
-    start m2381-gki-logcat
-
-service m2381-gki-logcat /system/bin/sh -c "/system/bin/sleep 5; /system/bin/ls -lZ /dev/smcinvoke /dev/qseecom /dev/dma_heap /sys/class/dma_heap /sys/class/smcinvoke > /metadata/m2381-gki61832-logcat.txt 2>&1; /system/bin/getprop ro.boot.keymaster >> /metadata/m2381-gki61832-logcat.txt; /system/bin/ps -AZ >> /metadata/m2381-gki61832-logcat.txt; /system/bin/sync"
-    user shell
-    group shell log
-    seclabel u:r:shell:s0
-    disabled
-    oneshot

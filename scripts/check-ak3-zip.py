@@ -16,6 +16,12 @@ def verify(package, image, mode, release, signed_dir):
         if bad_entry := archive.testzip():
             raise ValueError(f"ZIP CRC failed for {bad_entry}")
 
+        for partition in ("boot", "init_boot", "vendor_boot", "dtbo"):
+            if not archive.getinfo(f"images/{partition}.img").file_size:
+                raise ValueError(f"empty image for {partition}")
+        if not archive.getinfo("payload/ksud").file_size:
+            raise ValueError("empty ksud fallback")
+
         boot = archive.read("images/boot.img")
         kernel_size, ramdisk_size = struct.unpack_from("<II", boot, 8)
         version, = struct.unpack_from("<I", boot, 40)

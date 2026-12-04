@@ -31,7 +31,7 @@ Usage: $0 \
   [--ksuinit <newly-built/ksuinit> (required for gki mode)] \
   [--kernelsu-ko <newly-built/kernelsu.ko> (required for gki mode)] \
   --fastmod <path/to/fastmod> \
-  [--ksud <path/to/ksud>] \
+  --ksud <path/to/ksud> \
   --ak3-template <dir/AnyKernel3> \
   --out-zip <output.zip> \
   [--work-dir <tmp-work-dir>]
@@ -58,12 +58,17 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-for v in KERNEL_IMAGE KERNEL_RELEASE INTREE_STAGE OUTTREE_STAGE FASTMOD_BIN AK3_TEMPLATE OUT_ZIP; do
+for v in KERNEL_IMAGE KERNEL_RELEASE INTREE_STAGE OUTTREE_STAGE FASTMOD_BIN KSUD_BIN AK3_TEMPLATE OUT_ZIP; do
   if [ -z "${!v}" ]; then
     echo "Missing required argument for $v" >&2
     usage
   fi
 done
+
+if [ ! -f "$KSUD_BIN" ] || [ ! -s "$KSUD_BIN" ]; then
+  echo "ERROR: --ksud must point to a nonempty file" >&2
+  exit 1
+fi
 
 case "$MODE" in
   lts)
@@ -91,18 +96,38 @@ else
 fi
 
 echo "==> [1/5] Indexing freshly built .ko modules (mode=$MODE)"
-FRESH_DIR="$WORK_DIR/fresh-ko"
-mkdir -p "$FRESH_DIR"
-if [ -d "$INTREE_STAGE" ]; then
-  find "$INTREE_STAGE" -type f -name "*.ko" -exec cp -f {} "$FRESH_DIR/" \;
-fi
-if [ -d "$OUTTREE_STAGE" ]; then
-  find "$OUTTREE_STAGE" -type f -name "*.ko" -exec cp -f {} "$FRESH_DIR/" \;
-fi
-if [ -n "$SIGNED_DIR" ]; then
-  cp -f -- "$SIGNED_DIR"/*.ko "$FRESH_DIR/"
-fi
-echo "    staged .ko count: $(ls "$FRESH_DIR"/*.ko 2>/dev/null | wc -l)"
+declare -A MODULE_PATH=() MODULE_SOURCE=()
+
+index_modules() {
+  local dir="$1" source="$2" file name
+  shift 2
+  [ -d "$dir" ] || return 0
+  find "$dir" "$@" -type f -name '*.ko' -print0 > "$WORK_DIR/module-paths"
+  while IFS= read -r -d '' file; do
+    name=${file##*/}
+    if [[ -n "${MODULE_PATH[$name]+set}" ]]; then
+      case "$MODE:${MODULE_SOURCE[$name]}:$source:$name" in
+        lts:intree:outtree:hci_uart.ko|lts:intree:outtree:btsdio.ko|lts:intree:outtree:btbcm.ko|\
+        lts:intree:outtree:btqca.ko|lts:intree:outtree:coresight.ko|lts:intree:outtree:bluetooth.ko|\
+        lts:intree:outtree:rfcomm.ko|lts:intree:outtree:hidp.ko|lts:intree:outtree:rfkill.ko)
+          echo "    $name: selecting out-of-tree module over in-tree copy"
+          ;;
+        *)
+          printf 'ERROR: multiple providers for %s: %s and %s\n' "$name" "${MODULE_PATH[$name]}" "$file" >&2
+          return 1
+          ;;
+      esac
+    fi
+    MODULE_PATH[$name]="$file"
+    MODULE_SOURCE[$name]="$source"
+  done < "$WORK_DIR/module-paths"
+}
+
+index_modules "$INTREE_STAGE" intree
+index_modules "$OUTTREE_STAGE" outtree
+index_modules "$SIGNED_DIR" signed -maxdepth 1
+rm -f "$WORK_DIR/module-paths"
+echo "    indexed .ko count: ${#MODULE_PATH[@]}"
 
 # Built-in (=y in m2381_lts.config) modules only skipped in lts mode
 SKIP_LTS_BUILTIN="cmd-db.ko qcom_rpmh.ko bwmon.ko cpu_voltage_cooling.ko dcvs_fp.ko memlat.ko msm_lmh_dcvs.ko msm_performance.ko qcom-cpufreq-hw.ko qcom-dcvs.ko qcom-pmu-lib.ko qcom_llcc_pmu.ko qcom_lpm.ko qti_cpufreq_cdev.ko sched-walt.ko thermal_pause.ko zram.ko zsmalloc.ko"
@@ -134,10 +159,9 @@ stage_ko_and_filter_list() {
     local s="${line%%#*}"
     s="$(echo "$s" | tr -d '[:space:]')"
     [ -n "$s" ] || continue
-    local bname
-    bname="$(basename "$s")"
-    if [ -f "$FRESH_DIR/$bname" ]; then
-      cp -f "$FRESH_DIR/$bname" "$target_dir/$bname"
+    local bname="${s##*/}"
+    if [[ -n "${MODULE_PATH[$bname]+set}" ]]; then
+      cp -f -- "${MODULE_PATH[$bname]}" "$target_dir/$bname"
       echo "$s" >> "$dst_list"
       placed=$((placed + 1))
     elif is_skipped_mod "$bname"; then
@@ -173,14 +197,15 @@ else
   BOOT_CMDLINE="loglevel=7 audit_backlog_limit=2000 log_buf_len=2M firmware_class.path=/vendor/firmware,/vendor/firmware_mnt/image sysctl.kernel.firmware_config.force_sysfs_fallback=1 deferred_probe_timeout=24 mitigations=off qcom_scm.download_mode=mini"
 fi
 BOOT_CMDLINE="$BOOT_CMDLINE androidboot.m2381_kernel=$MODE androidboot.m2381_payload=$PAYLOAD_ID"
-mkdir -p "$WORK_DIR/images"
+AK_DIR="$WORK_DIR/ak3"
+mkdir -p "$AK_DIR/images" "$AK_DIR/payload"
 mkbootimg \
   --header_version 4 \
   --os_version 13.0.0 \
   --os_patch_level 2023-10 \
   --kernel "$KERNEL_IMAGE" \
   --cmdline "$BOOT_CMDLINE" \
-  --output "$WORK_DIR/images/boot.img"
+  --output "$AK_DIR/images/boot.img"
 
 echo "==> [4/5] Building vendor_boot.img (lz4 -l -9 legacy ramdisk)"
 VB_DIR="$WORK_DIR/vb"
@@ -226,17 +251,17 @@ mkbootimg \
   --ramdisk_type 1 \
   --ramdisk_name "" \
   --vendor_ramdisk_fragment "$VB_DIR/vendor_ramdisk00" \
-  --vendor_boot "$WORK_DIR/images/vendor_boot.img"
+  --vendor_boot "$AK_DIR/images/vendor_boot.img"
 
 echo "==> [5/5] Assembling AnyKernel3 zip: $OUT_ZIP"
-AK_DIR="$WORK_DIR/ak3"
-mkdir -p "$AK_DIR"
-cp -a "$AK3_TEMPLATE/." "$AK_DIR/"
-rm -rf "$AK_DIR/.git" "$AK_DIR/.github" "$AK_DIR"/*.zip "$AK_DIR/README.md"
-mkdir -p "$AK_DIR/images" "$AK_DIR/payload"
+# The M2381 installer writes complete images and only uses the AK3 bootstrap.
+install -m 0644 "$AK3_TEMPLATE/LICENSE" "$AK_DIR/LICENSE"
+AK_META=META-INF/com/google/android
+install -Dm755 "$AK3_TEMPLATE/$AK_META/update-binary" "$AK_DIR/$AK_META/update-binary"
+install -Dm644 "$AK3_TEMPLATE/$AK_META/updater-script" "$AK_DIR/$AK_META/updater-script"
+install -Dm755 "$AK3_TEMPLATE/tools/busybox" "$AK_DIR/tools/busybox"
+install -m 0755 "$AK3_TEMPLATE/tools/ak3-core.sh" "$AK_DIR/tools/ak3-core.sh"
 
-install -m 0644 "$WORK_DIR/images/boot.img" "$AK_DIR/images/boot.img"
-install -m 0644 "$WORK_DIR/images/vendor_boot.img" "$AK_DIR/images/vendor_boot.img"
 install -m 0644 "$REPO_ROOT/prebuilt/dtbo.img" "$AK_DIR/images/dtbo.img"
 
 if [ "$MODE" = "gki" ]; then
@@ -252,9 +277,7 @@ fi
   cd "$PL_DIR"
   tar --owner=0 --group=0 --numeric-owner -cf "$AK_DIR/payload/data-modules.tar" ./*
 )
-if [ -n "$KSUD_BIN" ] && [ -f "$KSUD_BIN" ]; then
-  install -m 0755 "$KSUD_BIN" "$AK_DIR/payload/ksud"
-fi
+install -m 0755 "$KSUD_BIN" "$AK_DIR/payload/ksud"
 install -m 0755 "$REPO_ROOT/runtime/00-m2381-618-loader.sh" "$AK_DIR/payload/00-m2381-618-loader.sh"
 install -m 0755 "$REPO_ROOT/runtime/00-m2381-payload-cleanup.sh" "$AK_DIR/payload/00-m2381-payload-cleanup.sh"
 install -m 0644 "$REPO_ROOT/ak3/init.m2381-gki.rc" "$AK_DIR/payload/init.m2381-gki.rc"
@@ -263,13 +286,6 @@ sed -e "s/@RELEASE@/$KERNEL_RELEASE/g" -e "s/@PAYLOAD_ID@/$PAYLOAD_ID/g" \
     -e "s/@MODE@/$MODE/g" -e "s/@KERNEL_NAME@/$KERNEL_NAME/g" "$REPO_ROOT/ak3/anykernel.sh" > "$AK_DIR/anykernel.sh"
 chmod 0755 "$AK_DIR/anykernel.sh"
 sh -n "$AK_DIR/anykernel.sh"
-
-chmod 0755 "$AK_DIR/META-INF/com/google/android/update-binary"
-chmod 0644 "$AK_DIR/META-INF/com/google/android/updater-script"
-for t in busybox magiskboot magiskpolicy fec httools_static lptools_static snapshotupdater_static; do
-  [ -f "$AK_DIR/tools/$t" ] && chmod 0755 "$AK_DIR/tools/$t"
-done
-[ -f "$AK_DIR/tools/ak3-core.sh" ] && chmod 0755 "$AK_DIR/tools/ak3-core.sh"
 
 mkdir -p "$(dirname "$OUT_ZIP")"
 rm -f "$OUT_ZIP"
