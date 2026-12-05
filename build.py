@@ -425,7 +425,7 @@ def main():
     sub = p.add_subparsers(dest="cmd", required=True)
 
     f = sub.add_parser("fetch-gki", help="Download the official GKI Image, matching metadata and signed modules")
-    f.add_argument("--build-id", required=True, help="Google CI build ID, e.g. 17035987 (android17-6.18-2026-09_r17)")
+    f.add_argument("--build-id", required=True, help="Google CI build ID, e.g. 17093686 (android17-6.18 KMI 6)")
     f.add_argument("--out", required=True, help="Destination directory")
 
     b = sub.add_parser("build-modules", help="Build decoupled out-of-tree modules against pure ACK 6.18 / ACK 6.18-lts")

@@ -17,9 +17,9 @@ on:
         required: false
         default: "oss/gki-6.18"
       gki_build_id:
-        description: "Google CI GKI build ID for Image and signed system_dlkm"
+        description: "Google CI android17-6.18 KMI 6 build ID for Image and signed system_dlkm"
         required: false
-        default: "17035987"
+        default: "17093686"
       bakasu_ref:
         description: "BakaSU ref for userspace tools and GKI LKM (empty uses the ACK snapshot)"
         required: false
@@ -40,8 +40,7 @@ env:
   CLANG_TAG: clang-r614150
   NDK_VER: android-ndk-r29
   MKBOOTIMG_REF: d2bb0af5ba6d3198a3e99529c97eda1be0b5a093
-  GKI_BUILD_ID: ${{ inputs.gki_build_id || '17035987' }}
-  GKI_RUST_ARCHIVE: 1.91.1.p3
+  GKI_BUILD_ID: ${{ inputs.gki_build_id || '17093686' }}
   GKI_BINDGEN_VERSION: "0.72.1"
   BUILD_ROOT: /mnt/m2381
   KBUILD_BUILD_TIMESTAMP: "Thu Jan 01 00:00:00 UTC 1970"
@@ -546,6 +545,11 @@ jobs:
       - name: Fetch official Google GKI artifacts
         run: |
           python3 gki-build/build.py fetch-gki --build-id "$GKI_BUILD_ID" --out prebuilt-gki
+          REL="$(sed -n 's/^kernel_release=//p' prebuilt-gki/gki-info.txt)"
+          if [[ ! "$REL" =~ ^6\.18\.[0-9]+-android17-6($|-) ]]; then
+            echo "::error::Google build $GKI_BUILD_ID must be android17-6.18 KMI 6 (kernel_release=$REL)"
+            exit 1
+          fi
           BASE="https://ci.android.com/builds/submitted/$GKI_BUILD_ID/kernel_aarch64/latest/raw"
           for file in System.map vmlinux modules.builtin modules.builtin.modinfo; do
             curl -fsSL --retry 3 "$BASE/$file" -o "prebuilt-gki/$file"
@@ -597,11 +601,14 @@ jobs:
           test -f google-ack/build.config.constants
           bash google-ack/scripts/extract-ikconfig prebuilt-gki/Image > out-google-bakasu/.config
           CLANG_VERSION="$(sed -n 's/^CLANG_VERSION="\(r[a-z0-9]*\)"$/\1/p' google-ack/build.config.constants)"
+          RUST_ARCHIVE="$(sed -n 's/^RUSTC_VERSION="\([0-9][a-z0-9.]*\)"$/\1/p' google-ack/build.config.constants)"
           test -n "$CLANG_VERSION"
+          test -n "$RUST_ARCHIVE"
           {
             echo "clang_ref=$CLANG_REF"
             echo "clang_version=$CLANG_VERSION"
             echo "rust_ref=$RUST_REF"
+            echo "rust_archive=$RUST_ARCHIVE"
           } >> "$GITHUB_OUTPUT"
 
       - name: Restore official GKI toolchain
@@ -612,7 +619,7 @@ jobs:
             toolchain/gki-clang
             toolchain/gki-rust
             toolchain/gki-host
-          key: gki-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.gki-toolchain.outputs.clang_ref }}-${{ steps.gki-toolchain.outputs.clang_version }}-${{ steps.gki-toolchain.outputs.rust_ref }}-${{ env.GKI_RUST_ARCHIVE }}-bindgen${{ env.GKI_BINDGEN_VERSION }}
+          key: gki-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.gki-toolchain.outputs.clang_ref }}-${{ steps.gki-toolchain.outputs.clang_version }}-${{ steps.gki-toolchain.outputs.rust_ref }}-${{ steps.gki-toolchain.outputs.rust_archive }}-bindgen${{ env.GKI_BINDGEN_VERSION }}
 
       - name: Install official GKI Clang
         if: steps.gki-cache.outputs.cache-hit != 'true'
@@ -631,6 +638,7 @@ jobs:
         shell: bash
         env:
           RUST_REF: ${{ steps.gki-toolchain.outputs.rust_ref }}
+          GKI_RUST_ARCHIVE: ${{ steps.gki-toolchain.outputs.rust_archive }}
         run: |
           mkdir -p toolchain/gki-rust
           curl -fsSL --retry 3 \

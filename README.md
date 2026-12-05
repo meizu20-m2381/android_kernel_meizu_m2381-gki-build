@@ -26,7 +26,7 @@ Run the **ACK 6.18 LTS AK3 Package** or **Google GKI AK3 Package** workflow in G
 
 ## Official Google GKI images
 
-The Google GKI workflow uses build `17035987` by default. The official Image and its 16 signed modules are copied byte for byte. BakaSU and the device modules are built from source with the official ACK revision, configuration, and toolchain recorded for that Image. The build takes Meizu device sources from the LTS repository and links against the Google and device exports included in the ZIP. Both workflows compare the Kiwi and cfg80211 structure layouts and check packaged dependencies, symbol CRCs, and ZIP payload integrity before upload.
+The Google GKI workflow targets Android 17 6.18 KMI 6 and defaults to Google build `17093686` (ACK `17b650a4e41b`, Linux 6.18.39). The official Image and its 16 signed modules are copied byte for byte. BakaSU and the device modules are built from source with the official ACK revision, configuration, and toolchain recorded for that Image. The build takes Meizu device sources from the LTS repository and links against the Google and device exports included in the ZIP. Both workflows compare the Kiwi and cfg80211 structure layouts and check packaged dependencies, symbol CRCs, and ZIP payload integrity before upload.
 
 Full AK3 packages require a nonempty UAPI 6 fallback binary via `--ksud`.
 
