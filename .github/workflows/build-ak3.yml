@@ -244,9 +244,6 @@ jobs:
 
   build-lts:
     needs: [check-changes, tools]
-    concurrency:
-      group: ak3-lts-${{ github.ref }}
-      cancel-in-progress: false
     if: github.event_name != 'workflow_dispatch' || (inputs.target || 'both') == 'both' || (inputs.target || 'both') == 'lts'
     runs-on: ubuntu-24.04
     env:
@@ -497,9 +494,6 @@ jobs:
 
   build-gki:
     needs: [check-changes, tools]
-    concurrency:
-      group: ak3-gki-${{ github.ref }}
-      cancel-in-progress: false
     if: github.event_name != 'workflow_dispatch' || (inputs.target || 'both') == 'both' || (inputs.target || 'both') == 'gki'
     runs-on: ubuntu-24.04
     steps:
