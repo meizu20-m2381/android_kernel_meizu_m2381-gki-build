@@ -234,6 +234,13 @@ cp "$INDEX_DIR"/modules.{alias,softdep} "$VB_DIR/rd/lib/modules/"
   find . | LC_ALL=C sort | cpio -o -H newc --quiet | lz4 -l -9 -c > "$VB_DIR/vendor_ramdisk00"
 )
 VENDOR_CMDLINE="video=vfb:640x400,bpp=32,memsize=3072000 qcom_geni_serial.con_enabled=0 nosoftlockup page_poison=1 sysrq_always_enabled bootconfig buildvariant=user printk.devkmsg=on androidboot.init_rc=/metadata/m2381-gki61832/init.m2381-gki.rc android_arch_task_struct_size=512"
+if [ "$MODE" = "lts" ]; then
+  VB_DTB="$REPO_ROOT/prebuilt/dtb-lts.dtb"
+  [ -s "$VB_DTB" ] || { echo "ERROR: missing LTS DTB: $VB_DTB" >&2; exit 1; }
+else
+  VB_DTB="$VB_DIR/dtb"
+fi
+echo "    vendor_boot DTB ($MODE): $VB_DTB"
 mkbootimg \
   --header_version 4 \
   --pagesize 0x00001000 \
@@ -241,7 +248,7 @@ mkbootimg \
   --ramdisk_offset 0x01000000 \
   --tags_offset 0x00000100 \
   --dtb_offset 0x01f00000 \
-  --dtb "$VB_DIR/dtb" \
+  --dtb "$VB_DTB" \
   --vendor_bootconfig "$VB_DIR/bootconfig" \
   --vendor_cmdline "$VENDOR_CMDLINE" \
   --ramdisk_type 1 \
