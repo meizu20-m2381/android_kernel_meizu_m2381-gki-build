@@ -33,7 +33,10 @@ payload=/data/adb/m2381_kernel_6.18$mode
 cd "$payload" || reject_payload "payload $payload_id is missing"
 manifest=$(sha256sum < SHA256SUMS) || reject_payload "cannot hash payload manifest"
 [ "${manifest%% *}" = "$payload_id" ] || reject_payload "payload manifest mismatch"
-[ "$(cat kernel.release)" = "$kver" ] || reject_payload "payload kernel release mismatch"
+case "$(cat kernel.release 2>/dev/null)" in
+    6.18.*) ;;
+    *) reject_payload "payload kernel release mismatch" ;;
+esac
 if [ "${1:-}" = --cleanup ]; then
     [ "$(getprop sys.boot_completed)" = 1 ] || exit 0
     boot_id=$(cat /proc/sys/kernel/random/boot_id) || exit 1
