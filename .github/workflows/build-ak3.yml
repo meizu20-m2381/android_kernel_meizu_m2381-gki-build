@@ -43,7 +43,6 @@ env:
   GKI_BUILD_ID: ${{ inputs.gki_build_id || '17093686' }}
   GKI_BINDGEN_VERSION: "0.72.1"
   BUILD_ROOT: /mnt/m2381
-  KBUILD_BUILD_TIMESTAMP: "Thu Jan 01 00:00:00 UTC 1970"
   KBUILD_BUILD_USER: "build-user"
   KBUILD_BUILD_HOST: "build-host"
   CCACHE_COMPRESS: "true"
