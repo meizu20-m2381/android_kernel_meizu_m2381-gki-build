@@ -919,6 +919,7 @@ static void qcom_geni_serial_stop_rx_dma(struct uart_port *uport)
 	if (done) {
 		writel(RX_EOT | RX_DMA_DONE,
 				uport->membase + SE_DMA_RX_IRQ_CLR);
+		writel(S_CMD_CANCEL_EN, uport->membase + SE_GENI_S_IRQ_CLEAR);
 	} else {
 		qcom_geni_serial_abort_rx(uport);
 
@@ -927,6 +928,7 @@ static void qcom_geni_serial_stop_rx_dma(struct uart_port *uport)
 				RX_RESET_DONE, true);
 		writel(RX_RESET_DONE | RX_DMA_DONE,
 				uport->membase + SE_DMA_RX_IRQ_CLR);
+		writel(S_CMD_CANCEL_EN, uport->membase + SE_GENI_S_IRQ_CLEAR);
 	}
 
 	if (port->rx_dma_addr) {
@@ -1155,8 +1157,10 @@ static irqreturn_t qcom_geni_serial_isr(int isr, void *dev)
 		return IRQ_NONE;
 
 	uart_port_lock(uport);
-	if (qcom_geni_serial_asleep(uport))
-		goto out_unlock;
+	if (qcom_geni_serial_asleep(uport)) {
+		uart_port_unlock(uport);
+		return IRQ_NONE;
+	}
 
 	m_irq_status = readl(uport->membase + SE_GENI_M_IRQ_STATUS);
 	s_irq_status = readl(uport->membase + SE_GENI_S_IRQ_STATUS);
@@ -1905,6 +1909,14 @@ static int qcom_geni_serial_runtime_suspend(struct device *dev)
 			return -EBUSY;
 		}
 		qcom_geni_serial_stop_rx_dma(uport);
+		writel(readl(uport->membase + SE_GENI_M_IRQ_STATUS),
+		       uport->membase + SE_GENI_M_IRQ_CLEAR);
+		writel(readl(uport->membase + SE_GENI_S_IRQ_STATUS),
+		       uport->membase + SE_GENI_S_IRQ_CLEAR);
+		writel(readl(uport->membase + SE_DMA_TX_IRQ_STAT),
+		       uport->membase + SE_DMA_TX_IRQ_CLR);
+		writel(readl(uport->membase + SE_DMA_RX_IRQ_STAT),
+		       uport->membase + SE_DMA_RX_IRQ_CLR);
 		/*
 		 * The active-high IRQ handler skips acknowledgement once
 		 * clocks_on is false. Disable the IRQ before releasing RFR
