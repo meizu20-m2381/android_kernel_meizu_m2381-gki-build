@@ -235,12 +235,15 @@ cp "$INDEX_DIR"/modules.{alias,softdep} "$VB_DIR/rd/lib/modules/"
 )
 VENDOR_CMDLINE="video=vfb:640x400,bpp=32,memsize=3072000 qcom_geni_serial.con_enabled=0 nosoftlockup page_poison=1 sysrq_always_enabled bootconfig buildvariant=user printk.devkmsg=on androidboot.init_rc=/metadata/m2381-gki61832/init.m2381-gki.rc android_arch_task_struct_size=512"
 if [ "$MODE" = "lts" ]; then
-  VB_DTB="$REPO_ROOT/prebuilt/dtb-lts.dtb"
-  [ -s "$VB_DTB" ] || { echo "ERROR: missing LTS DTB: $VB_DTB" >&2; exit 1; }
+  VB_DTB_SRC="$REPO_ROOT/prebuilt/dtb-lts.dtb"
+  [ -s "$VB_DTB_SRC" ] || { echo "ERROR: missing LTS DTB: $VB_DTB_SRC" >&2; exit 1; }
 else
-  VB_DTB="$VB_DIR/dtb"
+  VB_DTB_SRC="$VB_DIR/dtb"
 fi
-echo "    vendor_boot DTB ($MODE): $VB_DTB"
+VB_DTB="$VB_DIR/vendor_boot.dtb"
+cp -f "$VB_DTB_SRC" "$VB_DTB"
+bash "$SCRIPT_DIR/patch-vb-dtb.sh" "$VB_DTB"
+echo "    vendor_boot DTB ($MODE): $VB_DTB_SRC (patched -> $VB_DTB)"
 mkbootimg \
   --header_version 4 \
   --pagesize 0x00001000 \

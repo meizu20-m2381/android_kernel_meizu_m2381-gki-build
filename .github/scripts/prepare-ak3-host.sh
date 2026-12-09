@@ -13,7 +13,7 @@ fi
 
 sudo apt-get update
 sudo apt-get install -y \
-  bc bison build-essential cpio flex libdw-dev libelf-dev libssl-dev \
+  bc bison build-essential cpio device-tree-compiler flex libdw-dev libelf-dev libssl-dev \
   ccache kmod lz4 pahole python3 rsync unzip zip zlib1g-dev zstd curl git "$@"
 
 git init -q tools-mkbootimg
