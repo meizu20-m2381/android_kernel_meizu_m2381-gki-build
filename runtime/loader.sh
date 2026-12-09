@@ -59,6 +59,10 @@ if [ -e /sys/class/timed_output/vibrator/enable ]; then
     chown system:system /sys/class/timed_output/vibrator/enable
     chmod 0666 /sys/class/timed_output/vibrator/enable
 fi
+if [ -e /sys/class/qcom-haptics/primitive_duration ]; then
+    chown system:system /sys/class/qcom-haptics/primitive_duration
+    chmod 0600 /sys/class/qcom-haptics/primitive_duration
+fi
 if [ -e /dev/nq-nci ]; then
     setprop ctl.restart nqnfc_2_0_hal_service
 fi
