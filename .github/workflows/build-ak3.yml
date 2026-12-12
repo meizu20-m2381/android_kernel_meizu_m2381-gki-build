@@ -249,9 +249,7 @@ jobs:
       CLANG_PREBUILT_REF: c85766b30cc6996057b3414cb30a8b2f0f98f75c
       RUSTUP_TOOLCHAIN: "1.100.0"
       KCFLAGS: -mtune=cortex-a715
-      # Shared ThinLTO can expose bindgen's C type replicas to pahole even
-      # with --lang_exclude=rust. Keep Rust line tables for profiling and
-      # let C DWARF supply the full kernel types for BTF.
+      # Keep Rust line tables without duplicating bindgen types in LTS BTF.
       KRUSTFLAGS: -Ztune-cpu=cortex-a715 -Cdebuginfo=1
       THINLTO_IMPORT_LIMIT: "20"
     steps:
@@ -261,8 +259,7 @@ jobs:
           path: gki-build
 
       - name: Prepare host build dependencies and mkbootimg
-        # elfutils built from source needs these headers for lzma/zstd/bzip2 support.
-        run: bash gki-build/.github/scripts/prepare-ak3-host.sh cmake liblzma-dev libzstd-dev libbz2-dev
+        run: bash gki-build/.github/scripts/prepare-ak3-host.sh cmake
 
       - name: Checkout ACK 6.18-lts kernel
         uses: actions/checkout@v4
@@ -343,58 +340,28 @@ jobs:
           fi
           echo "$PWD/toolchain/lts-host/bin" >> "$GITHUB_PATH"
 
-      - name: Cache BTF toolchain (elfutils 0.197 + pahole 1.32)
-        id: btf-tools-cache
+      - name: Cache pahole v1.32
+        id: pahole-cache
         uses: actions/cache@v4
         with:
-          path: toolchain/btf-tools
-          key: btf-tools-elfutils0.197-pahole1.32-${{ runner.os }}-${{ runner.arch }}-v1
+          path: toolchain/pahole
+          key: pahole-v1.32-${{ runner.os }}-${{ runner.arch }}-v1
 
-      - name: Build BTF toolchain from source
-        if: steps.btf-tools-cache.outputs.cache-hit != 'true'
+      - name: Build pahole for LTS BTF generation
+        if: steps.pahole-cache.outputs.cache-hit != 'true'
         run: |
-          set -euo pipefail
           # Ubuntu 24.04's pahole 1.25 has a 4096 per-CPU variable limit.
-          # Match the locally validated combination: elfutils 0.197 libdw/libelf
-          # + dwarves v1.32, built from source into one relocatable prefix.
-          # v1.32 is also the locally validated feature baseline; keep it
-          # explicit so a cached prefix cannot silently downgrade the tool.
-          PREFIX="$PWD/toolchain/btf-tools"
-          mkdir -p "$PREFIX"
-          curl -fsSL https://sourceware.org/elfutils/ftp/0.197/elfutils-0.197.tar.bz2 \
-            -o elfutils-0.197.tar.bz2
-          echo "1fdf525f22dcf796d99a99ba3ea00a1f7b1ae5421bc62e8443a708920b99b904  elfutils-0.197.tar.bz2" | sha256sum -c -
-          tar -xf elfutils-0.197.tar.bz2
-          (
-            cd elfutils-0.197
-            ./configure --prefix="$PREFIX" --disable-debuginfod --disable-libdebuginfod
-            make -j"$(nproc)"
-            make install
-          )
           git clone --branch v1.32 --depth=1 --recurse-submodules --shallow-submodules \
             https://github.com/acmel/dwarves.git pahole-src
-          # FindDWARF.cmake takes these four cache variables verbatim, so dwarves
-          # links the freshly built libdw/libelf instead of /usr/lib's 0.190.
-          # $ORIGIN/../lib keeps the cached prefix relocatable (no absolute rpath).
           cmake -S pahole-src -B pahole-build -DCMAKE_BUILD_TYPE=Release \
-            -DBUILD_SHARED_LIBS=OFF -DCMAKE_INSTALL_PREFIX="$PREFIX" \
-            -DCMAKE_INSTALL_RPATH="\$ORIGIN/../lib" -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
-            -DDWARF_INCLUDE_DIR="$PREFIX/include" -DLIBDW_INCLUDE_DIR="$PREFIX/include" \
-            -DDWARF_LIBRARY="$PREFIX/lib/libdw.so" -DELF_LIBRARY="$PREFIX/lib/libelf.so"
+            -DBUILD_SHARED_LIBS=OFF -DCMAKE_INSTALL_PREFIX="$PWD/toolchain/pahole"
           cmake --build pahole-build --parallel "$(nproc)"
           cmake --install pahole-build
 
       - name: Add pahole to PATH
         run: |
-          set -euo pipefail
-          PREFIX="$PWD/toolchain/btf-tools"
-          "$PREFIX/bin/pahole" --version
-          # Fail early if the cached prefix resolved to noble's libdw 0.190.
-          ldd "$PREFIX/bin/pahole" | grep -F "$PREFIX/bin/../lib/libdw.so.1"
-          readelf -d "$PREFIX/bin/pahole" | grep -F '[$ORIGIN/../lib]'
-          # Fail early if a cached prefix is an older dwarves release.
-          "$PREFIX/bin/pahole" --supported_btf_features | grep -Fq force_cu_merging
-          echo "$PREFIX/bin" >> "$GITHUB_PATH"
+          "$PWD/toolchain/pahole/bin/pahole" --version
+          echo "$PWD/toolchain/pahole/bin" >> "$GITHUB_PATH"
 
       - name: Restore LTS ccache
         id: lts-ccache
@@ -427,9 +394,6 @@ jobs:
       - name: Build ACK 6.18-lts Image & in-tree modules
         working-directory: ${{ env.BUILD_ROOT }}
         run: |
-          # Record which pahole/libdw the Kconfig probes and BTF step actually use.
-          pahole --version
-          ldd "$(command -v pahole)" | grep -F libdw.so.1
           sed -i 's|#define TRACE_INCLUDE_PATH /root/meizu20/.*|#define TRACE_INCLUDE_PATH ../../kernel/sched/walt|' \
             ack-6.18-lts/kernel/sched/walt/trace.h \
             ack-6.18-lts/kernel/sched/walt/perf_trace_counters.h
@@ -475,9 +439,7 @@ jobs:
       - name: Check Kiwi and cfg80211 layouts
         working-directory: ${{ env.BUILD_ROOT }}
         run: |
-          # PAHOLE: keep the system pahole (noble 1.25 + system libdw) for the
-          # compressed-DWARF ABI check; the source-built BTF toolchain is only
-          # on PATH, never in LD_LIBRARY_PATH.
+          # PAHOLE: use the system tool for the compressed DWARF layout check.
           PAHOLE=/usr/bin/pahole bash gki-build/scripts/check-cfg80211-abi.sh \
             out-kernel/net/wireless/cfg80211.ko \
             out-kernel/m2381-external/qcom/opensource/wlan/qcacld-3.0/kiwi_v2.ko
