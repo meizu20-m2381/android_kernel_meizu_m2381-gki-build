@@ -248,6 +248,9 @@ jobs:
       CLANG_TAG: clang-r639965
       CLANG_PREBUILT_REF: c85766b30cc6996057b3414cb30a8b2f0f98f75c
       RUSTUP_TOOLCHAIN: "1.100.0"
+      KCFLAGS: -mtune=cortex-a715
+      KRUSTFLAGS: -Ztune-cpu=cortex-a715
+      THINLTO_IMPORT_LIMIT: "20"
     steps:
       - name: Checkout gki-build
         uses: actions/checkout@v4
@@ -401,6 +404,8 @@ jobs:
           ./ack-6.18-lts/scripts/config --file out-kernel/.config -m CFG80211 -d ANDROID_BINDER_IPC_RUST
           make -C ack-6.18-lts O="$PWD/out-kernel" olddefconfig
           grep -Fxq 'CONFIG_RUST=y' out-kernel/.config
+          grep -Fxq 'CONFIG_RUST_LTO_CLANG_THIN=y' out-kernel/.config
+          grep -Fxq 'CONFIG_AUTOFDO_CLANG=y' out-kernel/.config
           grep -Fxq 'CONFIG_ASHMEM=y' out-kernel/.config
           grep -Fxq 'CONFIG_ANDROID_BINDER_IPC=y' out-kernel/.config
           grep -Fxq 'CONFIG_CFI_ICALL_NORMALIZE_INTEGERS=y' out-kernel/.config
