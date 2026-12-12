@@ -37,7 +37,6 @@ on:
     - cron: "0 20 * * *" # Daily 04:00 CST (UTC+8)
 
 env:
-  CLANG_TAG: clang-r614150
   NDK_VER: android-ndk-r29
   MKBOOTIMG_REF: d2bb0af5ba6d3198a3e99529c97eda1be0b5a093
   GKI_BUILD_ID: ${{ inputs.gki_build_id || '17093686' }}
@@ -246,6 +245,8 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || (inputs.target || 'both') == 'both' || (inputs.target || 'both') == 'lts'
     runs-on: ubuntu-24.04
     env:
+      CLANG_TAG: clang-r639965
+      CLANG_PREBUILT_REF: c85766b30cc6996057b3414cb30a8b2f0f98f75c
       RUSTUP_TOOLCHAIN: "1.100.0"
     steps:
       - name: Checkout gki-build
@@ -292,13 +293,13 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: toolchain/${{ env.CLANG_TAG }}
-          key: aosp-${{ env.CLANG_TAG }}-v1
+          key: aosp-${{ env.CLANG_TAG }}-${{ env.CLANG_PREBUILT_REF }}-v1
       - name: Download AOSP Clang
         if: steps.clang.outputs.cache-hit != 'true'
         shell: bash
         run: |
           CLANG_DIR="toolchain/${{ env.CLANG_TAG }}"
-          CLANG_URL="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main-kernel/${{ env.CLANG_TAG }}.tar.gz"
+          CLANG_URL="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/${{ env.CLANG_PREBUILT_REF }}/${{ env.CLANG_TAG }}.tar.gz"
           mkdir -p "$CLANG_DIR"
           for attempt in 1 2 3; do
             if curl -fsSL "$CLANG_URL" | tar -xz -C "$CLANG_DIR"; then
