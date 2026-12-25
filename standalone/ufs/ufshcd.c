@@ -1938,7 +1938,7 @@ static void ufshcd_init_clk_scaling(struct ufs_hba *hba)
 	spin_lock_init(&hba->clk_scaling.lock);
 
 	hba->clk_scaling.workq = alloc_ordered_workqueue(
-		"ufs_clkscaling_%d", WQ_MEM_RECLAIM, hba->host->host_no);
+		"ufs_clkscaling_%d", WQ_MEM_RECLAIM | WQ_HIGHPRI, hba->host->host_no);
 
 	hba->clk_scaling.is_initialized = true;
 }
