@@ -5,6 +5,7 @@ thermal_minidump.ko
 qcom_tsens.ko
 qcom-vadc-common.ko
 qcom-spmi-adc5-gen3.ko
+qcom-spmi-adc-tm5-gen3.ko
 dcvs_fp.ko
 qcom-dcvs.ko
 bwmon.ko

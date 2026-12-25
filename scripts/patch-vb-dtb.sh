@@ -20,6 +20,9 @@ command -v fdtput >/dev/null 2>&1 || { echo "ERROR: fdtput not found (install de
 # so standalone/dwc3 can allocate secondary interrupter 2 for USB-C audio offload.
 fdtput -t bx "$DTB_PATH" /soc/ssusb@a600000/dwc3@a600000 num-hc-interrupters 00 03
 
+# Remove legacy software thermal polling workaround so adc5-gen3 binds adc-tm5-gen3 IRQ driver.
+fdtput -d "$DTB_PATH" / meizu,pmic-thermal-polling 2>/dev/null || true
+
 if [ "$ENABLE_ETE" = "1" ]; then
   command -v fdtget >/dev/null 2>&1 || { echo "ERROR: fdtget not found (install device-tree-compiler)" >&2; exit 1; }
   # Enable the CoreSight ETE -> funnel/replicator -> ETR trace path. The stock
