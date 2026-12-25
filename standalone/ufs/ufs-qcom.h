@@ -7,6 +7,9 @@
 
 #include <linux/notifier.h>
 #include <linux/reset-controller.h>
+#include <linux/cpumask.h>
+#include <linux/mutex.h>
+#include <linux/pm_qos.h>
 #include <linux/reset.h>
 #include <soc/qcom/ice.h>
 #include "ufs/ufshcd.h"
@@ -369,6 +372,18 @@ struct ufs_qcom_host {
 	bool esi_enabled;
 
 	u32 saved_tx_eq_g1_setting;
+
+	/* Dynamic IRQ affinity (qcom,dynamic-irq-affinity) */
+	bool irq_affinity_support;
+	int irq_affinity_state;
+	cpumask_t irq_perf_mask;
+	cpumask_t irq_def_mask;
+
+	/* Per-CPU PM QoS parsed from DT qos0/qos1 child nodes */
+	struct dev_pm_qos_request *cpu_qos_reqs;
+	u32 cpu_qos_vote_us;
+	bool cpu_qos_voted;
+	struct mutex cpu_qos_lock;
 };
 
 struct ufs_qcom_drvdata {

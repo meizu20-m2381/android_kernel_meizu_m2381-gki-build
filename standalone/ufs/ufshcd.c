@@ -16,6 +16,7 @@
 #include <linux/bitfield.h>
 #include <linux/blk-pm.h>
 #include <linux/blkdev.h>
+#include <linux/blk-mq.h>
 #include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/interrupt.h>
@@ -2000,6 +2001,22 @@ static void ufshcd_ungate_work(struct work_struct *work)
 			ufshcd_set_link_active(hba);
 		}
 		hba->clk_gating.is_suspended = false;
+	}
+
+	/*
+	 * Dispatch any requests deferred with SCSI_MLQUEUE_HOST_BUSY during
+	 * UFS_HOLD_DISPATCH immediately instead of waiting for blk-mq's
+	 * BLK_MQ_RESOURCE_DELAY timer (4-8 ms at HZ=250).
+	 */
+	if (!ufshcd_eh_in_progress(hba)) {
+		struct scsi_device *sdev;
+
+		if (atomic_read(&hba->host->host_blocked) > 0)
+			atomic_set(&hba->host->host_blocked, 0);
+		shost_for_each_device(sdev, hba->host) {
+			if (sdev->request_queue)
+				blk_mq_run_hw_queues(sdev->request_queue, true);
+		}
 	}
 	return;
 
@@ -7734,7 +7751,7 @@ static irqreturn_t ufshcd_intr(int irq, void *__hba)
 {
 	struct ufs_hba *hba = __hba;
 	u32 intr_status, enabled_intr_status;
-	bool use_threaded = true;
+	bool use_threaded = false;
 
 	/*
 	 * Allow vendor to opt out of the threaded interrupt handler and

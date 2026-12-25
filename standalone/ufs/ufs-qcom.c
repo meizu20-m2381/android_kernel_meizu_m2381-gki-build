@@ -5,6 +5,9 @@
 
 #include <linux/acpi.h>
 #include <linux/clk.h>
+#include <linux/cpu.h>
+#include <linux/interrupt.h>
+#include <linux/irq.h>
 #include <linux/cleanup.h>
 #include <linux/delay.h>
 #include <linux/devfreq.h>
@@ -1180,6 +1183,148 @@ restore_ref:
 	return err;
 }
 
+static void ufs_qcom_init_irq_affinity(struct ufs_hba *hba)
+{
+	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
+	struct device_node *np = hba->dev->of_node;
+	u32 mask = 0;
+
+	host->irq_affinity_state = -1;
+	if (!np || !of_property_read_bool(np, "qcom,dynamic-irq-affinity"))
+		return;
+
+	cpumask_clear(&host->irq_perf_mask);
+	cpumask_clear(&host->irq_def_mask);
+
+	if (!of_property_read_u32(np, "qcom,prime-mask", &mask) && mask) {
+		host->irq_perf_mask.bits[0] = mask & cpu_possible_mask->bits[0];
+	} else {
+		cpumask_set_cpu(cpumask_last(cpu_possible_mask), &host->irq_perf_mask);
+	}
+
+	mask = 0;
+	if (!of_property_read_u32(np, "qcom,silver-mask", &mask) && mask) {
+		host->irq_def_mask.bits[0] = mask & cpu_possible_mask->bits[0];
+	} else {
+		cpumask_set_cpu(cpu_possible(2) ? 2 : 0, &host->irq_def_mask);
+	}
+
+	if (!cpumask_empty(&host->irq_perf_mask) && !cpumask_empty(&host->irq_def_mask)) {
+		host->irq_affinity_support = true;
+		dev_info(hba->dev, "dynamic IRQ affinity enabled (perf=%*pbl def=%*pbl)\n",
+			 cpumask_pr_args(&host->irq_perf_mask),
+			 cpumask_pr_args(&host->irq_def_mask));
+	}
+}
+
+static void ufs_qcom_set_irq_affinity(struct ufs_qcom_host *host, bool perf)
+{
+	struct ufs_hba *hba = host->hba;
+	const struct cpumask *target;
+	cpumask_t online_target;
+	int desired = perf ? 1 : 0;
+
+	if (!host->irq_affinity_support || !hba->is_irq_enabled || hba->irq <= 0)
+		return;
+	if (host->irq_affinity_state == desired)
+		return;
+
+	target = perf ? &host->irq_perf_mask : &host->irq_def_mask;
+	cpumask_and(&online_target, target, cpu_online_mask);
+	if (cpumask_empty(&online_target))
+		return;
+
+	if (host->irq_affinity_state < 0)
+		irq_modify_status(hba->irq, 0, IRQ_NO_BALANCING);
+
+	if (!irq_set_affinity(hba->irq, &online_target))
+		host->irq_affinity_state = desired;
+}
+
+static void ufs_qcom_qos_init(struct ufs_hba *hba)
+{
+	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
+	struct device_node *np = hba->dev->of_node;
+	struct device_node *child;
+	u32 vote_us = 0, val;
+	int cpu, added = 0;
+
+	mutex_init(&host->cpu_qos_lock);
+	if (!np)
+		return;
+
+	for_each_available_child_of_node(np, child) {
+		if (!of_property_read_u32(child, "vote", &val) && val > 0) {
+			if (!vote_us || val < vote_us)
+				vote_us = val;
+		}
+	}
+	if (!vote_us)
+		return;
+
+	host->cpu_qos_reqs = kcalloc(nr_cpu_ids, sizeof(*host->cpu_qos_reqs), GFP_KERNEL);
+	if (!host->cpu_qos_reqs)
+		return;
+
+	for_each_possible_cpu(cpu) {
+		struct device *cpu_dev = get_cpu_device(cpu);
+
+		if (!cpu_dev)
+			continue;
+		if (!dev_pm_qos_add_request(cpu_dev, &host->cpu_qos_reqs[cpu],
+					    DEV_PM_QOS_RESUME_LATENCY,
+					    PM_QOS_RESUME_LATENCY_NO_CONSTRAINT))
+			added++;
+	}
+
+	if (!added) {
+		kfree(host->cpu_qos_reqs);
+		host->cpu_qos_reqs = NULL;
+		return;
+	}
+
+	host->cpu_qos_vote_us = vote_us;
+	dev_info(hba->dev, "per-CPU PM QoS enabled (%u us across %d CPUs)\n",
+		 vote_us, added);
+}
+
+static void ufs_qcom_qos_vote(struct ufs_qcom_host *host, bool on)
+{
+	s32 val;
+	int cpu;
+
+	if (!host->cpu_qos_reqs || !host->cpu_qos_vote_us)
+		return;
+
+	guard(mutex)(&host->cpu_qos_lock);
+	if (host->cpu_qos_voted == on)
+		return;
+
+	val = on ? (s32)host->cpu_qos_vote_us : PM_QOS_RESUME_LATENCY_NO_CONSTRAINT;
+	for_each_possible_cpu(cpu) {
+		if (dev_pm_qos_request_active(&host->cpu_qos_reqs[cpu]))
+			dev_pm_qos_update_request(&host->cpu_qos_reqs[cpu], val);
+	}
+	host->cpu_qos_voted = on;
+}
+
+static void ufs_qcom_qos_exit(struct ufs_qcom_host *host)
+{
+	int cpu;
+
+	if (!host->cpu_qos_reqs)
+		return;
+
+	ufs_qcom_qos_vote(host, false);
+	for_each_possible_cpu(cpu) {
+		if (dev_pm_qos_request_active(&host->cpu_qos_reqs[cpu]))
+			dev_pm_qos_remove_request(&host->cpu_qos_reqs[cpu]);
+	}
+	kfree(host->cpu_qos_reqs);
+	host->cpu_qos_reqs = NULL;
+	host->cpu_qos_vote_us = 0;
+}
+
 static int ufs_qcom_suspend(struct ufs_hba *hba, enum ufs_pm_op pm_op,
 	enum ufs_notify_change_status status)
 {
@@ -1217,6 +1362,7 @@ static int ufs_qcom_suspend(struct ufs_hba *hba, enum ufs_pm_op pm_op,
 		usleep_range(10000, 11000);
 	}
 
+	ufs_qcom_qos_vote(host, false);
 	return ufs_qcom_ice_suspend(host);
 }
 
@@ -1998,9 +2144,15 @@ static int ufs_qcom_setup_clocks(struct ufs_hba *hba, bool on,
 			/* enable the device ref clock for HS mode*/
 			if (ufshcd_is_hs_mode(&hba->pwr_info))
 				ufs_qcom_dev_ref_clk_ctrl(host, true);
+			if (!kalama || !host->h8_mux_error) {
+				ufs_qcom_qos_vote(host, true);
+				if (host->irq_affinity_state < 0)
+					ufs_qcom_set_irq_affinity(host, true);
+			}
 			if (kalama)
 				return host->h8_mux_error;
 		} else {
+			ufs_qcom_qos_vote(host, false);
 			if (ufs_qcom_is_link_hibern8(hba)) {
 				if (kalama) {
 					err = ufs_qcom_phy_set_src_clk_h8_enter(phy);
@@ -2193,6 +2345,8 @@ static int ufs_qcom_init(struct ufs_hba *hba)
 	ufs_qcom_set_host_params(hba);
 	ufs_qcom_set_phy_gear(host);
 	ufs_qcom_parse_gear_limits(hba);
+	ufs_qcom_init_irq_affinity(hba);
+	ufs_qcom_qos_init(hba);
 
 	err = ufs_qcom_ice_init(host);
 	if (err)
@@ -2238,6 +2392,7 @@ static void ufs_qcom_exit(struct ufs_hba *hba)
 	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
 	struct phy *phy = host->generic_phy;
 
+	ufs_qcom_qos_exit(host);
 	ufs_qcom_disable_lane_clks(host);
 	if (ufs_qcom_is_kalama_phy(phy)) {
 		/* Devres retries if a provider rejects the final power-off. */
@@ -2473,6 +2628,8 @@ static int ufs_qcom_clk_scale_notify(struct ufs_hba *hba, bool scale_up,
 
 		if (!err)
 			err = ufs_qcom_icc_update_bw(host);
+		if (!err)
+			ufs_qcom_set_irq_affinity(host, scale_up);
 	}
 
 	exit_err = ufshcd_uic_hibern8_exit(hba);
@@ -2781,10 +2938,16 @@ static void ufs_qcom_config_scaling_param(struct ufs_hba *hba,
 {
 	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
 
-	p->polling_ms = 60;
+	if (ufs_qcom_is_kalama_phy(host->generic_phy)) {
+		p->polling_ms = 20;
+		d->upthreshold = 50;
+		d->downdifferential = 45;
+	} else {
+		p->polling_ms = 60;
+		d->upthreshold = 70;
+		d->downdifferential = 5;
+	}
 	p->timer = DEVFREQ_TIMER_DELAYED;
-	d->upthreshold = 70;
-	d->downdifferential = ufs_qcom_is_kalama_phy(host->generic_phy) ? 65 : 5;
 
 	hba->clk_scaling.suspend_on_no_request = true;
 }
