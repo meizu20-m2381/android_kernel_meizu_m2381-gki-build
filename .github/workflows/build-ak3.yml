@@ -449,6 +449,9 @@ jobs:
           REL="$(cat out-kernel/include/config/kernel.release)"
           SUFFIX=""
           PACK_ARGS=()
+          if [ "${LTS_VARIANT:-lts}" = "lts-debug" ]; then
+            PACK_ARGS+=(--debug)
+          fi
           if [ "${LTS_NO_AUTOFDO:-false}" = "true" ]; then
             SUFFIX="-noafdo"
             PACK_ARGS+=(--enable-ete)

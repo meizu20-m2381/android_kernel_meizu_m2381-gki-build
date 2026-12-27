@@ -19,6 +19,7 @@ AK3_TEMPLATE=""
 OUT_ZIP=""
 WORK_DIR=""
 ENABLE_ETE=false
+DEBUG_VARIANT=false
 
 usage() {
   cat <<USAGE
@@ -36,7 +37,8 @@ Usage: $0 \
   --ak3-template <dir/AnyKernel3> \
   --out-zip <output.zip> \
   [--work-dir <tmp-work-dir>] \
-  [--enable-ete]
+  [--enable-ete] \
+  [--debug]
 USAGE
   exit 1
 }
@@ -57,6 +59,7 @@ while [ "$#" -gt 0 ]; do
     --out-zip)        OUT_ZIP="$2"; shift 2 ;;
     --work-dir)       WORK_DIR="$2"; shift 2 ;;
     --enable-ete)     ENABLE_ETE=true; shift ;;
+    --debug)          DEBUG_VARIANT=true; shift ;;
     *) echo "Unknown arg: $1" >&2; usage ;;
   esac
 done
@@ -92,6 +95,11 @@ esac
 
 if [ "$ENABLE_ETE" = "true" ] && [ "$MODE" != "lts" ]; then
   echo "ERROR: --enable-ete is only supported in lts mode" >&2
+  exit 1
+fi
+
+if [ "$DEBUG_VARIANT" = "true" ] && [ "$MODE" != "lts" ]; then
+  echo "ERROR: --debug is only supported in lts mode" >&2
   exit 1
 fi
 
@@ -223,6 +231,9 @@ PAYLOAD_ID=${PAYLOAD_ID%% *}
 
 echo "==> [3/5] Building boot.img (header v4, cmdline embedded)"
 BOOT_CMDLINE="loglevel=7 audit_backlog_limit=2000 log_buf_len=2M firmware_class.path=/vendor/firmware,/vendor/firmware_mnt/image sysctl.kernel.firmware_config.force_sysfs_fallback=1 deferred_probe_timeout=24 mitigations=off qcom_scm.download_mode=mini sched_proxy_exec=0 rcutree.enable_rcu_lazy=1"
+if [ "$MODE" = "lts" ]; then
+  BOOT_CMDLINE="$BOOT_CMDLINE sysctl.kernel.panic_on_rcu_stall=1"
+fi
 BOOT_CMDLINE="$BOOT_CMDLINE androidboot.m2381_kernel=$MODE androidboot.m2381_payload=$PAYLOAD_ID"
 AK_DIR="$WORK_DIR/ak3"
 mkdir -p "$AK_DIR/images" "$AK_DIR/payload"
@@ -323,7 +334,15 @@ fi
 install -m 0755 "$KSUD_BIN" "$AK_DIR/payload/ksud"
 install -m 0755 "$REPO_ROOT/runtime/m2381-618-loader.sh" "$AK_DIR/payload/m2381-618-loader.sh"
 install -m 0755 "$REPO_ROOT/runtime/m2381-payload-cleanup.sh" "$AK_DIR/payload/m2381-payload-cleanup.sh"
-install -m 0755 "$REPO_ROOT/runtime/m2381-loglevel.sh" "$AK_DIR/payload/m2381-loglevel.sh"
+if [ "$DEBUG_VARIANT" = "true" ]; then
+  sed "s/echo 4 > \/proc\/sys\/kernel\/printk/echo 7 > \/proc\/sys\/kernel\/printk/" \
+    "$REPO_ROOT/runtime/m2381-loglevel.sh" > "$AK_DIR/payload/m2381-loglevel.sh"
+  chmod 0755 "$AK_DIR/payload/m2381-loglevel.sh"
+  grep -Fq "echo 7 > /proc/sys/kernel/printk" "$AK_DIR/payload/m2381-loglevel.sh"
+  sh -n "$AK_DIR/payload/m2381-loglevel.sh"
+else
+  install -m 0755 "$REPO_ROOT/runtime/m2381-loglevel.sh" "$AK_DIR/payload/m2381-loglevel.sh"
+fi
 install -m 0644 "$REPO_ROOT/ak3/init.m2381-gki.rc" "$AK_DIR/payload/init.m2381-gki.rc"
 
 sed -e "s/@RELEASE@/$KERNEL_RELEASE/g" -e "s/@PAYLOAD_ID@/$PAYLOAD_ID/g" \

@@ -23,6 +23,27 @@ fdtput -t bx "$DTB_PATH" /soc/ssusb@a600000/dwc3@a600000 num-hc-interrupters 00 
 # Remove legacy software thermal polling workaround so adc5-gen3 binds adc-tm5-gen3 IRQ driver.
 fdtput -d "$DTB_PATH" / meizu,pmic-thermal-polling 2>/dev/null || true
 
+# Strip invalid stock bootargs parameter missing the sysctl. prefix
+# (replaced by sysctl.kernel.panic_on_rcu_stall=1 in boot.img cmdline).
+command -v fdtget >/dev/null 2>&1 || { echo "ERROR: fdtget not found (install device-tree-compiler)" >&2; exit 1; }
+if BOOTARGS=$(fdtget -t s "$DTB_PATH" /chosen bootargs 2>/dev/null); then
+  NEW_BOOTARGS=""
+  for tok in $BOOTARGS; do
+    [ "$tok" = "kernel.panic_on_rcu_stall=1" ] && continue
+    NEW_BOOTARGS="${NEW_BOOTARGS:+$NEW_BOOTARGS }$tok"
+  done
+  if [ "$NEW_BOOTARGS" != "$BOOTARGS" ]; then
+    fdtput -t s "$DTB_PATH" /chosen bootargs "$NEW_BOOTARGS"
+    VERIFY_BOOTARGS=$(fdtget -t s "$DTB_PATH" /chosen bootargs)
+    case " $VERIFY_BOOTARGS " in
+      *" kernel.panic_on_rcu_stall=1 "*)
+        echo "ERROR: failed to strip kernel.panic_on_rcu_stall=1 from /chosen/bootargs" >&2
+        exit 1
+        ;;
+    esac
+  fi
+fi
+
 if [ "$ENABLE_ETE" = "1" ]; then
   command -v fdtget >/dev/null 2>&1 || { echo "ERROR: fdtget not found (install device-tree-compiler)" >&2; exit 1; }
   # Enable the CoreSight ETE -> funnel/replicator -> ETR trace path. The stock
