@@ -15,6 +15,7 @@ ETE_REQUIRED_MODULES = {
     "coresight-funnel.ko", "coresight-replicator.ko", "coresight-etm4x.ko",
 }
 ETE_OPTIONAL_MODULES = {"coresight-trbe.ko"}
+LTS_OPTIONAL_ONDEMAND_MODULES = {"m2381_perf_watch.ko"}
 
 
 def verify(package, image, mode, release, signed_dir, allow_ete_extra=False):
@@ -73,6 +74,10 @@ def verify(package, image, mode, release, signed_dir, allow_ete_extra=False):
         requested = files["modules.load"].decode().splitlines()
         payload_modules = {name for name in files if name.endswith(".ko")}
         unlisted_modules = payload_modules - set(requested)
+        allowed_optional = LTS_OPTIONAL_ONDEMAND_MODULES if mode == "lts" else set()
+        leaked_optional = set(requested) & allowed_optional
+        if leaked_optional:
+            raise ValueError(f"optional on-demand modules must not be in modules.load: {sorted(leaked_optional)}")
         if allow_ete_extra:
             leaked_ete = set(requested) & (ETE_REQUIRED_MODULES | ETE_OPTIONAL_MODULES)
             if leaked_ete:
@@ -80,10 +85,10 @@ def verify(package, image, mode, release, signed_dir, allow_ete_extra=False):
             missing_ete = ETE_REQUIRED_MODULES - unlisted_modules
             if missing_ete:
                 raise ValueError(f"missing on-demand ETE payload modules: {sorted(missing_ete)}")
-            unexpected = unlisted_modules - ETE_REQUIRED_MODULES - ETE_OPTIONAL_MODULES
+            unexpected = unlisted_modules - ETE_REQUIRED_MODULES - ETE_OPTIONAL_MODULES - allowed_optional
             if unexpected:
                 raise ValueError(f"unlisted payload modules: {sorted(unexpected)}")
-        elif unlisted_modules:
+        elif unlisted_modules - allowed_optional:
             raise ValueError("modules.load does not match the payload modules")
         if len(requested) != len(set(requested)) or not set(requested) <= payload_modules:
             raise ValueError("modules.load does not match the payload modules")

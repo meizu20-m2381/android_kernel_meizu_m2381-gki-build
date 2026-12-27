@@ -219,6 +219,18 @@ if [ "$ENABLE_ETE" = "true" ]; then
     echo "    coresight-trbe.ko not built; skipping optional TRBE module"
   fi
 fi
+# Optional on-demand diagnostic modules in LTS builds: staged into the runtime
+# payload directory for manual insmod, intentionally omitted from modules.load.
+if [ "$MODE" = "lts" ]; then
+  for bname in m2381_perf_watch.ko; do
+    if [[ -n "${MODULE_PATH[$bname]+set}" ]]; then
+      [ ! -e "$PL_DIR/$bname" ] ||
+        { echo "ERROR: optional module $bname already staged via modules.load" >&2; exit 1; }
+      cp -f -- "${MODULE_PATH[$bname]}" "$PL_DIR/$bname"
+      echo "    optional module staged for manual insmod: $bname"
+    fi
+  done
+fi
 install -m 0755 "$REPO_ROOT/runtime/loader.sh" "$PL_DIR/loader.sh"
 install -m 0755 "$FASTMOD_BIN" "$PL_DIR/fastmod"
 (
