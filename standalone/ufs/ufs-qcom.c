@@ -1199,7 +1199,19 @@ static void ufs_qcom_init_irq_affinity(struct ufs_hba *hba)
 	if (!of_property_read_u32(np, "qcom,prime-mask", &mask) && mask) {
 		host->irq_perf_mask.bits[0] = mask & cpu_possible_mask->bits[0];
 	} else {
-		cpumask_set_cpu(cpumask_last(cpu_possible_mask), &host->irq_perf_mask);
+		/* Route UFS perf IRQ to A710 mid cores (CPU5-6) to stay off Prime CPU7 and A715 CPU3-4 */
+		if (cpu_possible(5))
+			cpumask_set_cpu(5, &host->irq_perf_mask);
+		if (cpu_possible(6))
+			cpumask_set_cpu(6, &host->irq_perf_mask);
+	}
+	/* Never allow Prime CPU (CPU7) in UFS perf mask */
+	if (num_possible_cpus() > 1)
+		cpumask_clear_cpu(cpumask_last(cpu_possible_mask), &host->irq_perf_mask);
+	if (cpumask_empty(&host->irq_perf_mask)) {
+		cpumask_copy(&host->irq_perf_mask, cpu_possible_mask);
+		if (num_possible_cpus() > 1)
+			cpumask_clear_cpu(cpumask_last(cpu_possible_mask), &host->irq_perf_mask);
 	}
 
 	mask = 0;
