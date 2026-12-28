@@ -222,7 +222,7 @@ fi
 # Optional on-demand diagnostic modules in LTS builds: staged into the runtime
 # payload directory for manual insmod, intentionally omitted from modules.load.
 if [ "$MODE" = "lts" ]; then
-  for bname in m2381_perf_watch.ko; do
+  for bname in m2381_perf_watch.ko m2381_burst_cap.ko; do
     if [[ -n "${MODULE_PATH[$bname]+set}" ]]; then
       [ ! -e "$PL_DIR/$bname" ] ||
         { echo "ERROR: optional module $bname already staged via modules.load" >&2; exit 1; }

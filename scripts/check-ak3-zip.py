@@ -15,7 +15,7 @@ ETE_REQUIRED_MODULES = {
     "coresight-funnel.ko", "coresight-replicator.ko", "coresight-etm4x.ko",
 }
 ETE_OPTIONAL_MODULES = {"coresight-trbe.ko"}
-LTS_OPTIONAL_ONDEMAND_MODULES = {"m2381_perf_watch.ko"}
+LTS_OPTIONAL_ONDEMAND_MODULES = {"m2381_perf_watch.ko", "m2381_burst_cap.ko"}
 
 
 def verify(package, image, mode, release, signed_dir, allow_ete_extra=False):
