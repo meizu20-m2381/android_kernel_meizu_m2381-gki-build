@@ -18,6 +18,7 @@ qcom-pmu-lib.ko
 pmu_vendor.ko
 pmu_scmi.ko
 rtc-pm8xxx.ko
+qcom_rimps.ko
 c1dcvs_vendor.ko
 c1dcvs_scmi.ko
 bcl_pmic5.ko
