@@ -242,9 +242,9 @@ PAYLOAD_ID=$(sha256sum < "$PL_DIR/SHA256SUMS")
 PAYLOAD_ID=${PAYLOAD_ID%% *}
 
 echo "==> [3/5] Building boot.img (header v4, cmdline embedded)"
-BOOT_CMDLINE="loglevel=7 audit_backlog_limit=2000 log_buf_len=2M printk.console_no_auto_verbose=0 firmware_class.path=/vendor/firmware,/vendor/firmware_mnt/image sysctl.kernel.firmware_config.force_sysfs_fallback=1 deferred_probe_timeout=24 mitigations=off qcom_scm.download_mode=mini sched_proxy_exec=0 rcutree.enable_rcu_lazy=1 sysctl.kernel.watchdog_thresh=8 sysctl.kernel.hardlockup_panic=1 sysctl.kernel.softlockup_panic=1 sysctl.kernel.hung_task_timeout_secs=30"
+BOOT_CMDLINE="loglevel=7 audit_backlog_limit=2000 log_buf_len=2M firmware_class.path=/vendor/firmware,/vendor/firmware_mnt/image sysctl.kernel.firmware_config.force_sysfs_fallback=1 deferred_probe_timeout=24 mitigations=off qcom_scm.download_mode=mini sched_proxy_exec=0 rcutree.enable_rcu_lazy=1"
 if [ "$MODE" = "lts" ]; then
-  BOOT_CMDLINE="$BOOT_CMDLINE sysctl.kernel.panic_on_rcu_stall=1"
+  BOOT_CMDLINE="$BOOT_CMDLINE printk.console_no_auto_verbose=0 sysctl.kernel.watchdog_thresh=8 sysctl.kernel.hardlockup_panic=1 sysctl.kernel.softlockup_panic=1 sysctl.kernel.hung_task_timeout_secs=30 sysctl.kernel.panic_on_rcu_stall=1"
 fi
 BOOT_CMDLINE="$BOOT_CMDLINE androidboot.m2381_kernel=$MODE androidboot.m2381_payload=$PAYLOAD_ID"
 AK_DIR="$WORK_DIR/ak3"
@@ -288,6 +288,9 @@ cp "$INDEX_DIR"/modules.{alias,softdep} "$VB_DIR/rd/lib/modules/"
   find . | LC_ALL=C sort | cpio -o -H newc --quiet | lz4 -l -9 -c > "$VB_DIR/vendor_ramdisk00"
 )
 VENDOR_CMDLINE="video=vfb:640x400,bpp=32,memsize=3072000 qcom_geni_serial.con_enabled=0 page_poison=1 sysrq_always_enabled bootconfig buildvariant=user printk.devkmsg=on androidboot.init_rc=/metadata/m2381-gki61832/init.m2381-gki.rc android_arch_task_struct_size=512"
+if [ "$MODE" != "lts" ]; then
+  VENDOR_CMDLINE="$VENDOR_CMDLINE nosoftlockup"
+fi
 if [ "$MODE" = "lts" ]; then
   VB_DTB_SRC="$REPO_ROOT/prebuilt/dtb-lts.dtb"
   [ -s "$VB_DTB_SRC" ] || { echo "ERROR: missing LTS DTB: $VB_DTB_SRC" >&2; exit 1; }
