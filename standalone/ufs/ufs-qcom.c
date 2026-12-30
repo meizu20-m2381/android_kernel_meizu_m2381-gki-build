@@ -1196,14 +1196,11 @@ static void ufs_qcom_init_irq_affinity(struct ufs_hba *hba)
 	cpumask_clear(&host->irq_perf_mask);
 	cpumask_clear(&host->irq_def_mask);
 
-	if (!of_property_read_u32(np, "qcom,prime-mask", &mask) && mask) {
+	/* Pin UFS perf IRQ strictly to CPU5 (A710 mid core) */
+	if (cpu_possible(5)) {
+		cpumask_set_cpu(5, &host->irq_perf_mask);
+	} else if (!of_property_read_u32(np, "qcom,prime-mask", &mask) && mask) {
 		host->irq_perf_mask.bits[0] = mask & cpu_possible_mask->bits[0];
-	} else {
-		/* Route UFS perf IRQ to A710 mid cores (CPU5-6) to stay off Prime CPU7 and A715 CPU3-4 */
-		if (cpu_possible(5))
-			cpumask_set_cpu(5, &host->irq_perf_mask);
-		if (cpu_possible(6))
-			cpumask_set_cpu(6, &host->irq_perf_mask);
 	}
 	/* Never allow Prime CPU (CPU7) in UFS perf mask */
 	if (num_possible_cpus() > 1)
@@ -1278,9 +1275,17 @@ static void ufs_qcom_qos_init(struct ufs_hba *hba)
 	if (!host->cpu_qos_reqs)
 		return;
 
+	/* Scope per-CPU PM QoS strictly to UFS IRQ perf CPU (CPU5) so other CPUs can enter C4 */
 	for_each_possible_cpu(cpu) {
-		struct device *cpu_dev = get_cpu_device(cpu);
+		struct device *cpu_dev;
 
+		if (!cpumask_empty(&host->irq_perf_mask)) {
+			if (!cpumask_test_cpu(cpu, &host->irq_perf_mask))
+				continue;
+		} else if (cpu_possible(5) && cpu != 5) {
+			continue;
+		}
+		cpu_dev = get_cpu_device(cpu);
 		if (!cpu_dev)
 			continue;
 		if (!dev_pm_qos_add_request(cpu_dev, &host->cpu_qos_reqs[cpu],
@@ -2157,9 +2162,11 @@ static int ufs_qcom_setup_clocks(struct ufs_hba *hba, bool on,
 			if (ufshcd_is_hs_mode(&hba->pwr_info))
 				ufs_qcom_dev_ref_clk_ctrl(host, true);
 			if (!kalama || !host->h8_mux_error) {
-				ufs_qcom_qos_vote(host, true);
 				if (host->irq_affinity_state < 0)
-					ufs_qcom_set_irq_affinity(host, true);
+					ufs_qcom_set_irq_affinity(host, false);
+				/* Only hold CPU5 PM QoS while scaled up in perf mode */
+				if (host->irq_affinity_state == 1)
+					ufs_qcom_qos_vote(host, true);
 			}
 			if (kalama)
 				return host->h8_mux_error;
@@ -2640,8 +2647,10 @@ static int ufs_qcom_clk_scale_notify(struct ufs_hba *hba, bool scale_up,
 
 		if (!err)
 			err = ufs_qcom_icc_update_bw(host);
-		if (!err)
+		if (!err) {
 			ufs_qcom_set_irq_affinity(host, scale_up);
+			ufs_qcom_qos_vote(host, scale_up);
+		}
 	}
 
 	exit_err = ufshcd_uic_hibern8_exit(hba);
