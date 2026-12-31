@@ -299,13 +299,17 @@ else
 fi
 VB_DTB="$VB_DIR/vendor_boot.dtb"
 cp -f "$VB_DTB_SRC" "$VB_DTB"
-if [ "$ENABLE_ETE" = "true" ]; then
-  bash "$SCRIPT_DIR/patch-vb-dtb.sh" --enable-ete "$VB_DTB"
-  DTB_PATCH_NOTE=", ETE routing enabled"
-else
-  bash "$SCRIPT_DIR/patch-vb-dtb.sh" "$VB_DTB"
-  DTB_PATCH_NOTE=""
+DTB_PATCH_ARGS=()
+DTB_PATCH_NOTE=""
+if [ "$MODE" = "lts" ]; then
+  DTB_PATCH_ARGS+=(--calibrate-cpu-em)
+  DTB_PATCH_NOTE="${DTB_PATCH_NOTE}, CPU EM calibrated"
 fi
+if [ "$ENABLE_ETE" = "true" ]; then
+  DTB_PATCH_ARGS+=(--enable-ete)
+  DTB_PATCH_NOTE="${DTB_PATCH_NOTE}, ETE routing enabled"
+fi
+bash "$SCRIPT_DIR/patch-vb-dtb.sh" "${DTB_PATCH_ARGS[@]}" "$VB_DTB"
 echo "    vendor_boot DTB ($MODE): $VB_DTB_SRC (patched -> $VB_DTB$DTB_PATCH_NOTE)"
 mkbootimg \
   --header_version 4 \
