@@ -244,7 +244,7 @@ PAYLOAD_ID=${PAYLOAD_ID%% *}
 echo "==> [3/5] Building boot.img (header v4, cmdline embedded)"
 BOOT_CMDLINE="loglevel=7 audit_backlog_limit=2000 log_buf_len=2M firmware_class.path=/vendor/firmware,/vendor/firmware_mnt/image sysctl.kernel.firmware_config.force_sysfs_fallback=1 deferred_probe_timeout=24 mitigations=off qcom_scm.download_mode=mini sched_proxy_exec=0 rcutree.enable_rcu_lazy=1"
 if [ "$MODE" = "lts" ]; then
-  BOOT_CMDLINE="$BOOT_CMDLINE printk.console_no_auto_verbose=0 sysctl.kernel.watchdog_thresh=8 sysctl.kernel.hardlockup_panic=1 sysctl.kernel.softlockup_panic=1 sysctl.kernel.hung_task_timeout_secs=30 sysctl.kernel.panic_on_rcu_stall=1"
+  BOOT_CMDLINE="$BOOT_CMDLINE printk.console_no_auto_verbose=0 sysctl.kernel.watchdog_thresh=5 sysctl.kernel.hardlockup_panic=1 sysctl.kernel.softlockup_panic=1 sysctl.kernel.hung_task_timeout_secs=30 sysctl.kernel.panic_on_rcu_stall=1 panic_sys_info=all_bt,blocked_tasks"
 fi
 BOOT_CMDLINE="$BOOT_CMDLINE androidboot.m2381_kernel=$MODE androidboot.m2381_payload=$PAYLOAD_ID"
 AK_DIR="$WORK_DIR/ak3"
